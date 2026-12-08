@@ -1,0 +1,123 @@
+package syncer
+
+import (
+	"path/filepath"
+	"sort"
+
+	"github.com/bgaitanc/agysync/internal/customizations"
+	"github.com/bgaitanc/agysync/internal/safety"
+	"github.com/bgaitanc/agysync/internal/store"
+)
+
+// ConvBrief summarizes one conversation for status reporting.
+type ConvBrief struct {
+	ID               string
+	Title            string
+	LastModifiedTime string
+	StepCount        int64
+}
+
+// StatusReport summarizes local vs repository synchronization state without mutating disk.
+type StatusReport struct {
+	Running        *safety.RunningProcessInfo
+	RepoExists     bool
+	LocalCount     int
+	RepoCount      int
+	OnlyLocal      []ConvBrief
+	OnlyRepo       []ConvBrief
+	RepoNewer      []ConvBrief
+	LocalNewer     []ConvBrief
+	SyncedCount    int
+	Customizations *customizations.StatusResult
+	UnmappedURIs   []string
+}
+
+// Status inspects local Antigravity state and the local clone of the data repository.
+func (e *Engine) Status() (*StatusReport, error) {
+	rep := &StatusReport{
+		RepoExists: dirExists(filepath.Join(e.Cfg.RepoPath, ".git")) || dirExists(filepath.Join(e.Cfg.RepoPath, "conversations")),
+	}
+
+	if e.RunningChecker != nil {
+		running, err := e.RunningChecker(e.Cfg.AntigravityDir)
+		if err == nil {
+			rep.Running = running
+		}
+	}
+
+	localMap, localIDs, err := e.scanLocalConversations()
+	if err != nil {
+		return nil, err
+	}
+	remoteMap, remoteIDs, err := e.scanRepoConversations()
+	if err != nil {
+		return nil, err
+	}
+
+	rep.LocalCount = len(localIDs)
+	rep.RepoCount = len(remoteIDs)
+
+	seen := map[string]struct{}{}
+	for _, cid := range localIDs {
+		seen[cid] = struct{}{}
+		loc := localMap[cid]
+		for _, u := range loc.WorkspaceURIs {
+			e.Mapper.ToPortable(u)
+		}
+
+		rc, inRepo := remoteMap[cid]
+		if !inRepo {
+			rep.OnlyLocal = append(rep.OnlyLocal, ConvBrief{
+				ID:               cid,
+				Title:            loc.Title,
+				LastModifiedTime: loc.LastModifiedTime,
+				StepCount:        loc.StepCount,
+			})
+			continue
+		}
+
+		locT, locErr := store.ParseTimestamp(loc.LastModifiedTime)
+		remT, remErr := store.ParseTimestamp(rc.summary.LastModifiedTime)
+		if locErr == nil && remErr == nil {
+			if remT.After(locT) {
+				rep.RepoNewer = append(rep.RepoNewer, ConvBrief{ID: cid, Title: rc.summary.Title, LastModifiedTime: rc.summary.LastModifiedTime, StepCount: rc.summary.StepCount})
+				continue
+			}
+			if locT.After(remT) {
+				rep.LocalNewer = append(rep.LocalNewer, ConvBrief{ID: cid, Title: loc.Title, LastModifiedTime: loc.LastModifiedTime, StepCount: loc.StepCount})
+				continue
+			}
+		}
+		if loc.StepCount > rc.summary.StepCount {
+			rep.LocalNewer = append(rep.LocalNewer, ConvBrief{ID: cid, Title: loc.Title, LastModifiedTime: loc.LastModifiedTime, StepCount: loc.StepCount})
+		} else if rc.summary.StepCount > loc.StepCount {
+			rep.RepoNewer = append(rep.RepoNewer, ConvBrief{ID: cid, Title: rc.summary.Title, LastModifiedTime: rc.summary.LastModifiedTime, StepCount: rc.summary.StepCount})
+		} else {
+			rep.SyncedCount++
+		}
+	}
+
+	for _, cid := range remoteIDs {
+		if _, ok := seen[cid]; ok {
+			continue
+		}
+		rc := remoteMap[cid]
+		for _, u := range rc.summary.WorkspaceURIs {
+			e.Mapper.ToLocal(u)
+		}
+		rep.OnlyRepo = append(rep.OnlyRepo, ConvBrief{
+			ID:               cid,
+			Title:            rc.summary.Title,
+			LastModifiedTime: rc.summary.LastModifiedTime,
+			StepCount:        rc.summary.StepCount,
+		})
+	}
+
+	sort.Slice(rep.OnlyLocal, func(i, j int) bool { return rep.OnlyLocal[i].ID < rep.OnlyLocal[j].ID })
+	sort.Slice(rep.OnlyRepo, func(i, j int) bool { return rep.OnlyRepo[i].ID < rep.OnlyRepo[j].ID })
+	if custStatus, err := customizations.Status(e.customizationOptions(false)); err == nil {
+		rep.Customizations = custStatus
+	}
+	rep.UnmappedURIs = e.Mapper.Unmapped()
+	return rep, nil
+}

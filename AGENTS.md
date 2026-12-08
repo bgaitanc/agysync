@@ -1,0 +1,10 @@
+# antigravity-backup (`agysync`) — Workspace Guardrails
+
+- **Never touch real user data in tests:** Never modify `/home/brian/.gemini/antigravity` or `/home/brian/.gemini/config` during automated or smoke testing. Unit/E2E tests must use `t.TempDir()`. Real-data smoke tests must run strictly read-only (`doctor`, `export-md`, `push --dry-run` / `push --no-git-push` against temp configs under `/tmp/`) and clean up `/tmp/` afterward.
+- **Pure Go cross-OS build (`CGO_ENABLED=0`):** Keep zero CGo dependencies (`modernc.org/sqlite`, `protowire`, `golang.org/x/sys/windows`). After code changes, verify with `go test -v -race ./...`, `go vet ./...`, and `make build-all` (`linux/amd64`, `windows/amd64`, `darwin/arm64`, `darwin/amd64`).
+- **Antigravity SQLite & Protobuf invariants:**
+  - Snapshot live WAL databases with `VACUUM INTO ?` (do NOT open source with `mode=ro`) followed by `PRAGMA integrity_check`.
+  - Read `conversation_summaries` timestamps with `CAST(... AS TEXT)` to preserve exact Antigravity strings; in `conversations_fts`, preserve `int64` epoch-nanos columns and `BLOB` vs `TEXT` types for `*_step_byte_offsets`.
+  - Rewrite URIs and remapped `project_id` only in `raw_summary` and `trajectory_metadata_blob` via `protowire` with post-rewrite wire validation; never rewrite `steps` blobs.
+- **Safe additive `pull`:** Never overwrite `conversation_summaries.db` as a whole file (merge transactionally with `BEGIN IMMEDIATE` by `conversation_id` + `last_modified_time` and replace `conversations_fts` only for imported IDs). Always block `pull` when `daemon/*.json` indicates Antigravity is running, create a `pre-sync` backup first, and deduplicate `projects/*.json` by canonical folder key.
+- **Windows & GitHub portability:** Use `bufio.Reader` (never default 64 KB `bufio.Scanner`) for `transcript*.jsonl`; keep test URIs/filenames valid on Windows (CI runs `windows-latest`), enforce LF in data-repo `.gitattributes` for `.pbtxt`/`.json`/`.md`, handle unborn `HEAD` on empty remotes, and avoid creating timestamp-only commits when nothing changed.

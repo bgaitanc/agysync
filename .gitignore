@@ -1,0 +1,6 @@
+bin/
+dist/
+.directory
+*.exe
+*.out
+.DS_Store
