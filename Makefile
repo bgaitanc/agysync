@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: test build build-all clean
+.PHONY: test build install build-all clean
 
 test:
 	go test -v -race ./...
@@ -9,6 +9,9 @@ test:
 build:
 	@mkdir -p bin
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/agysync ./cmd/agysync
+
+install:
+	CGO_ENABLED=0 go install -ldflags "$(LDFLAGS)" ./cmd/agysync
 
 build-all:
 	@mkdir -p dist

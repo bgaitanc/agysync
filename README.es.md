@@ -69,7 +69,10 @@ go install github.com/bgaitanc/agysync/cmd/agysync@latest
 # Compilar solo para este equipo -> ./bin/agysync
 make build
 
-# Instalar en tu PATH (por ejemplo ~/bin o /usr/local/bin)
+# Compilar e instalar directamente en GOBIN (o $(go env GOPATH)/bin)
+make install
+
+# O copiar manualmente el binario local a tu PATH (por ejemplo ~/bin o /usr/local/bin)
 cp bin/agysync ~/bin/agysync
 
 # Cross-compilar binarios para Linux, Windows (.exe) y macOS -> ./dist/
