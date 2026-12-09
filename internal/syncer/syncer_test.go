@@ -17,6 +17,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/protofix"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
+	"github.com/bgaitanc/agysync/internal/tombstones"
 	"google.golang.org/protobuf/encoding/protowire"
 	_ "modernc.org/sqlite"
 )
@@ -491,5 +492,364 @@ func assertMachineState(t *testing.T, m *machineEnv, allIDs []string, wantShared
 		if cnt != 1 {
 			t.Fatalf("%s FTS MATCH %q count = %d, want 1", m.engine.Cfg.MachineName, kw, cnt)
 		}
+	}
+}
+
+func TestE2ERenameAndTombstonePruneWithRestore(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	tmp := t.TempDir()
+	bareRemote := filepath.Join(tmp, "github-remote.git")
+	if out, err := exec.Command("git", "init", "--bare", bareRemote).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v (%s)", err, string(out))
+	}
+
+	linux := setupSimulatedMachine(t, filepath.Join(tmp, "linux"), "linux-main", "linux", bareRemote, map[string]string{
+		"source": "/home/brian/Source",
+	})
+	win := setupSimulatedMachine(t, filepath.Join(tmp, "windows"), "win-box", "windows", bareRemote, map[string]string{
+		"source": `C:\Users\brian\Source`,
+	})
+	mac := setupSimulatedMachine(t, filepath.Join(tmp, "macos"), "mac-late", "darwin", bareRemote, map[string]string{
+		"source": "/Users/brian/Source",
+	})
+
+	// Enable opt-in MCP config sync on all three machines for full coverage.
+	for _, m := range []*machineEnv{linux, win, mac} {
+		m.engine.Cfg.Sync.IncludeMCPConfig = config.BoolPtr(true)
+	}
+
+	cKeep := "11111111-1111-4111-8111-111111111111"
+	cDrop := "22222222-2222-4222-8222-222222222222"
+	cUnpushed := "99999999-9999-4999-8999-999999999999"
+
+	tBase := time.Now().UTC().Add(-20 * time.Minute)
+	modTimeStr := tBase.Format("2006-01-02 15:04:05.000000000+00:00")
+
+	seedConversation(t, linux, cKeep, "Initial Chat Title", "proj-linux-shared", "Shared Old Name", "file:///home/brian/Source/shared", modTimeStr, "keepalpha")
+	seedConversation(t, linux, cDrop, "To Delete Chat", "proj-linux-drop", "Drop Project", "file:///home/brian/Source/drop-proj", modTimeStr, "dropbeta")
+	for _, p := range []string{
+		filepath.Join(linux.agyDir, "annotations", cKeep+".pbtxt"),
+		filepath.Join(linux.agyDir, "annotations", cDrop+".pbtxt"),
+		filepath.Join(linux.projDir, "proj-linux-shared.json"),
+		filepath.Join(linux.projDir, "proj-linux-drop.json"),
+	} {
+		_ = os.Chtimes(p, tBase, tBase)
+	}
+
+	// Windows already has the shared project under its own Windows UUID + local allow grants!
+	winSharedProjPath := filepath.Join(win.projDir, "proj-win-shared.json")
+	winSharedDoc := map[string]any{
+		"id":   "proj-win-shared",
+		"name": "Shared Old Name",
+		"projectResources": map[string]any{
+			"resources": []map[string]any{{"folderUri": "file:///C:/Users/brian/Source/shared"}},
+		},
+		"permissionGrants": map[string]any{
+			"allow":      map[string]any{"commands": []string{"win-only-allow"}},
+			"v2Migrated": true,
+		},
+	}
+	winSharedBytes, _ := json.MarshalIndent(winSharedDoc, "", "  ")
+	if err := os.WriteFile(winSharedProjPath, winSharedBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(winSharedProjPath, tBase, tBase)
+
+	// Seed skills, GEMINI.md, mcp_config.json on Linux.
+	mustWrite := func(p, content string, mtime time.Time) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, mtime, mtime)
+	}
+	mustWrite(filepath.Join(linux.engine.Cfg.GeminiDir, "GEMINI.md"), "# Global Rule\n", tBase)
+	mustWrite(filepath.Join(linux.cfgDir, "mcp_config.json"), `{"mcpServers":{"demo":{}}}`, tBase)
+	mustWrite(filepath.Join(linux.cfgDir, "skills", "skill-keep", "SKILL.md"), "keep skill", tBase)
+	mustWrite(filepath.Join(linux.cfgDir, "skills", "skill-keep", "extra.txt"), "extra file", tBase)
+	mustWrite(filepath.Join(linux.cfgDir, "skills", "skill-drop", "SKILL.md"), "drop skill", tBase)
+
+	// 1. Initial sync: Linux pushes, then Windows & Mac clone and pull.
+	if err := ensureCloneForTest(t, linux.repoDir, bareRemote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linux.engine.Push(PushOptions{}); err != nil {
+		t.Fatalf("initial Linux push: %v", err)
+	}
+	if err := ensureCloneForTest(t, win.repoDir, bareRemote); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureCloneForTest(t, mac.repoDir, bareRemote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := win.engine.Pull(PullOptions{}); err != nil {
+		t.Fatalf("initial Windows pull: %v", err)
+	}
+	if _, err := mac.engine.Pull(PullOptions{}); err != nil {
+		t.Fatalf("initial Mac pull: %v", err)
+	}
+
+	// 2. Rename conversation title & annotation on Linux WITHOUT advancing last_modified_time,
+	//    and rename the shared project on Linux.
+	tRename := tBase.Add(5 * time.Minute)
+	sumDBPath := filepath.Join(linux.agyDir, "conversation_summaries.db")
+	sums, err := store.ReadAllSummaries(sumDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepSum := sums[cKeep]
+	keepSum.Title = "Renamed Chat Title"
+	// Deliberately keep keepSum.LastModifiedTime unchanged!
+	if err := store.MergeSummaries(sumDBPath, []store.MergeItem{{Summary: keepSum}}); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(filepath.Join(linux.agyDir, "annotations", cKeep+".pbtxt"), `title:"Renamed Chat Title"`, tRename)
+
+	linuxSharedProjPath := filepath.Join(linux.projDir, "proj-linux-shared.json")
+	rawShared, _ := os.ReadFile(linuxSharedProjPath)
+	var sharedDoc map[string]any
+	_ = json.Unmarshal(rawShared, &sharedDoc)
+	sharedDoc["name"] = "Shared Renamed Project"
+	updatedSharedBytes, _ := json.MarshalIndent(sharedDoc, "", "  ")
+	mustWrite(linuxSharedProjPath, string(updatedSharedBytes), tRename)
+
+	if _, err := linux.engine.Push(PushOptions{}); err != nil {
+		t.Fatalf("rename push: %v", err)
+	}
+	winRenamePull, err := win.engine.Pull(PullOptions{})
+	if err != nil {
+		t.Fatalf("win rename pull: %v", err)
+	}
+	if winRenamePull.UpdatedCount != 1 {
+		t.Fatalf("expected cKeep updated via title/annotation diff, got %+v", winRenamePull)
+	}
+	if len(winRenamePull.ProjectPlan.RenamedProjects) != 1 || winRenamePull.ProjectPlan.RenamedProjects[0].NewName != "Shared Renamed Project" {
+		t.Fatalf("expected deduplicated project rename on Windows, got %+v", winRenamePull.ProjectPlan.RenamedProjects)
+	}
+
+	winSums, _ := store.ReadAllSummaries(filepath.Join(win.agyDir, "conversation_summaries.db"))
+	if winSums[cKeep].Title != "Renamed Chat Title" {
+		t.Fatalf("Windows cKeep title = %q, want Renamed Chat Title", winSums[cKeep].Title)
+	}
+	winAnnBytes, _ := os.ReadFile(filepath.Join(win.agyDir, "annotations", cKeep+".pbtxt"))
+	if !strings.Contains(string(winAnnBytes), "Renamed Chat Title") {
+		t.Fatalf("Windows annotation not updated: %q", string(winAnnBytes))
+	}
+	// Verify Windows local permissionGrants and folderUri were preserved after rename!
+	var winProjAfter map[string]any
+	winProjRaw, _ := os.ReadFile(winSharedProjPath)
+	_ = json.Unmarshal(winProjRaw, &winProjAfter)
+	if winProjAfter["name"] != "Shared Renamed Project" {
+		t.Fatalf("Windows project name = %v, want Shared Renamed Project", winProjAfter["name"])
+	}
+	if !strings.Contains(string(winProjRaw), "win-only-allow") || !strings.Contains(string(winProjRaw), "file:///C:/Users/brian/Source/shared") {
+		t.Fatalf("Windows project grants or folderUri were clobbered: %s", string(winProjRaw))
+	}
+
+	// 3. On Windows, create unpushed local conversation, project, and skill.
+	seedConversation(t, win, cUnpushed, "Unpushed Windows Chat", "proj-win-unpushed", "Win Unpushed Proj", "file:///C:/Users/brian/Source/win-unpushed", modTimeStr, "unpushedomega")
+	mustWrite(filepath.Join(win.cfgDir, "skills", "win-unpushed-skill", "SKILL.md"), "unpushed skill", tRename)
+
+	// 4. On Linux, delete: cDrop conversation, proj-linux-shared (shared deduplicated project!),
+	//    skill-drop, skill-keep/extra.txt, GEMINI.md, and mcp_config.json.
+	if err := store.DeleteSummaries(sumDBPath, []string{cDrop}); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(linux.agyDir, "conversations", cDrop+".db"))
+	_ = os.Remove(filepath.Join(linux.agyDir, "annotations", cDrop+".pbtxt"))
+	_ = os.RemoveAll(filepath.Join(linux.agyDir, "brain", cDrop))
+	_ = os.Remove(linuxSharedProjPath)
+	_ = os.RemoveAll(filepath.Join(linux.cfgDir, "skills", "skill-drop"))
+	_ = os.Remove(filepath.Join(linux.cfgDir, "skills", "skill-keep", "extra.txt"))
+	_ = os.Remove(filepath.Join(linux.engine.Cfg.GeminiDir, "GEMINI.md"))
+	_ = os.Remove(filepath.Join(linux.cfgDir, "mcp_config.json"))
+
+	// 5. Dry-run push --prune on Linux must not mutate repo.
+	dryPushPrune, err := linux.engine.Push(PushOptions{DryRun: true, Prune: true})
+	if err != nil {
+		t.Fatalf("dry-run push --prune: %v", err)
+	}
+	if len(dryPushPrune.PrunedConversations) != 1 || len(dryPushPrune.PrunedProjects) != 1 || dryPushPrune.Customizations == nil || len(dryPushPrune.Customizations.PrunedSkills) != 1 || len(dryPushPrune.Customizations.PrunedFiles) != 3 {
+		t.Fatalf("unexpected dry-run push --prune report: %+v cust=%+v", dryPushPrune, dryPushPrune.Customizations)
+	}
+	if _, err := os.Stat(filepath.Join(linux.repoDir, "conversations", cDrop, "summary.json")); err != nil {
+		t.Fatalf("dry-run push --prune deleted repo conversation!")
+	}
+
+	// 6. Real push --prune on Linux.
+	pushPrune, err := linux.engine.Push(PushOptions{Prune: true})
+	if err != nil {
+		t.Fatalf("push --prune: %v", err)
+	}
+	if !pushPrune.Committed || !pushPrune.Pushed || pushPrune.PrunedTotal() != 6 {
+		t.Fatalf("unexpected push --prune report: %+v total=%d", pushPrune, pushPrune.PrunedTotal())
+	}
+	if _, err := os.Stat(filepath.Join(linux.repoDir, "conversations", cDrop)); !os.IsNotExist(err) {
+		t.Fatalf("repo conversation %s should be removed", cDrop)
+	}
+	if _, err := os.Stat(filepath.Join(linux.repoDir, tombstones.FileName)); err != nil {
+		t.Fatalf("expected deletions.json in repo: %v", err)
+	}
+	// Verify archive .md for cDrop was removed.
+	var foundDropMD bool
+	_ = filepath.WalkDir(filepath.Join(linux.repoDir, "archive"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.Contains(d.Name(), cDrop[:8]) {
+			foundDropMD = true
+		}
+		return nil
+	})
+	if foundDropMD {
+		t.Fatalf("expected archived markdown for %s to be deleted", cDrop)
+	}
+
+	// 7. Zombie protection: Mac (which has NOT pulled yet and still has cDrop, shared proj, skill-drop, GEMINI.md, mcp_config.json)
+	//    runs push WITHOUT --prune -> must NOT resurrect any tombstoned item!
+	if _, err := mac.engine.Push(PushOptions{}); err != nil {
+		t.Fatalf("mac push without prune: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mac.repoDir, "conversations", cDrop)); !os.IsNotExist(err) {
+		t.Fatalf("zombie cDrop resurrected by mac push!")
+	}
+	if _, err := os.Stat(filepath.Join(mac.repoDir, "customizations", "skills", "skill-drop")); !os.IsNotExist(err) {
+		t.Fatalf("zombie skill-drop resurrected by mac push!")
+	}
+
+	// 8. Non-prune pull on Windows must leave everything untouched (strictly additive default).
+	winPullNoPrune, err := win.engine.Pull(PullOptions{})
+	if err != nil {
+		t.Fatalf("win pull without prune: %v", err)
+	}
+	if winPullNoPrune.PrunedCount != 0 {
+		t.Fatalf("non-prune pull should not prune anything: %+v", winPullNoPrune)
+	}
+	if _, err := os.Stat(filepath.Join(win.agyDir, "conversations", cDrop+".db")); err != nil {
+		t.Fatalf("cDrop should still exist after non-prune pull")
+	}
+
+	// 9. Status on Windows should report pending prunes.
+	st, err := win.engine.Status()
+	if err != nil {
+		t.Fatalf("win status: %v", err)
+	}
+	if st.PendingPruneConvs != 1 || st.PendingPruneProjects != 1 || st.PendingPruneSkills != 1 || st.PendingPruneFiles != 3 {
+		t.Fatalf("unexpected pending prunes in status: conv=%d proj=%d skill=%d file=%d",
+			st.PendingPruneConvs, st.PendingPruneProjects, st.PendingPruneSkills, st.PendingPruneFiles)
+	}
+
+	// 10. Dry-run pull --prune on Windows must not delete anything on disk.
+	winDryPrune, err := win.engine.Pull(PullOptions{DryRun: true, Prune: true})
+	if err != nil {
+		t.Fatalf("win dry-run pull --prune: %v", err)
+	}
+	if winDryPrune.PrunedCount != 1 || len(winDryPrune.ProjectPlan.PrunedProjects) != 1 || winDryPrune.Customizations.PrunedCount != 4 {
+		t.Fatalf("unexpected dry-run pull --prune: %+v", winDryPrune)
+	}
+	if _, err := os.Stat(filepath.Join(win.agyDir, "conversations", cDrop+".db")); err != nil {
+		t.Fatalf("dry-run pull --prune mutated disk")
+	}
+
+	// 11. Real pull --prune on Windows.
+	winPrunePull, err := win.engine.Pull(PullOptions{Prune: true})
+	if err != nil {
+		t.Fatalf("win pull --prune: %v", err)
+	}
+	if winPrunePull.BackupPath == "" || winPrunePull.PrunedCount != 1 || winPrunePull.Customizations.PrunedCount != 4 {
+		t.Fatalf("unexpected win pull --prune report: %+v", winPrunePull)
+	}
+
+	// Verify pruned items are gone on Windows.
+	for _, gone := range []string{
+		filepath.Join(win.agyDir, "conversations", cDrop+".db"),
+		filepath.Join(win.agyDir, "annotations", cDrop+".pbtxt"),
+		filepath.Join(win.agyDir, "brain", cDrop),
+		winSharedProjPath,
+		filepath.Join(win.cfgDir, "skills", "skill-drop"),
+		filepath.Join(win.cfgDir, "skills", "skill-keep", "extra.txt"),
+		filepath.Join(win.engine.Cfg.GeminiDir, "GEMINI.md"),
+		filepath.Join(win.cfgDir, "mcp_config.json"),
+	} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %q to be pruned", gone)
+		}
+	}
+
+	// Verify Windows summaries DB integrity and unpushed data survival!
+	winSumDB := filepath.Join(win.agyDir, "conversation_summaries.db")
+	if err := store.CheckIntegrity(winSumDB); err != nil {
+		t.Fatalf("win conversation_summaries.db integrity failed after prune: %v", err)
+	}
+	winSumsAfter, _ := store.ReadAllSummaries(winSumDB)
+	if winSumsAfter[cDrop] != nil {
+		t.Fatalf("cDrop summary should be removed")
+	}
+	if winSumsAfter[cKeep] == nil || winSumsAfter[cUnpushed] == nil {
+		t.Fatalf("expected cKeep and unpushed cUnpushed to survive pull --prune: %+v", winSumsAfter)
+	}
+	if _, err := os.Stat(filepath.Join(win.projDir, "proj-win-unpushed.json")); err != nil {
+		t.Fatalf("unpushed Windows project must survive pull --prune: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(win.cfgDir, "skills", "win-unpushed-skill", "SKILL.md")); err != nil {
+		t.Fatalf("unpushed Windows skill must survive pull --prune: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(win.cfgDir, "skills", "skill-keep", "SKILL.md")); err != nil {
+		t.Fatalf("skill-keep/SKILL.md must survive pull --prune: %v", err)
+	}
+
+	// 12. Restore pre-sync backup on Windows -> ALL pruned items must be restored!
+	if err := safety.RestoreBackup(winPrunePull.BackupPath, true); err != nil {
+		t.Fatalf("RestoreBackup failed: %v", err)
+	}
+	for _, restored := range []string{
+		filepath.Join(win.agyDir, "conversations", cDrop+".db"),
+		filepath.Join(win.agyDir, "annotations", cDrop+".pbtxt"),
+		filepath.Join(win.agyDir, "brain", cDrop, ".system_generated", "logs", "transcript_full.jsonl"),
+		winSharedProjPath,
+		filepath.Join(win.cfgDir, "skills", "skill-drop", "SKILL.md"),
+		filepath.Join(win.cfgDir, "skills", "skill-keep", "extra.txt"),
+		filepath.Join(win.engine.Cfg.GeminiDir, "GEMINI.md"),
+		filepath.Join(win.cfgDir, "mcp_config.json"),
+	} {
+		if _, err := os.Stat(restored); err != nil {
+			t.Fatalf("expected %q to be restored from pre-sync backup: %v", restored, err)
+		}
+	}
+	winSumsRestored, _ := store.ReadAllSummaries(winSumDB)
+	if winSumsRestored[cDrop] == nil {
+		t.Fatalf("expected cDrop summary restored from backup")
+	}
+
+	// 13. Resurrection test: if Mac edits cDrop with a newer timestamp and pushes,
+	//     cDrop is re-exported and its tombstone is cleared.
+	tFuture := time.Now().UTC().Add(10 * time.Minute)
+	macDBPath := filepath.Join(mac.agyDir, "conversation_summaries.db")
+	macSums, _ := store.ReadAllSummaries(macDBPath)
+	macDrop := macSums[cDrop]
+	macDrop.LastModifiedTime = tFuture.Format("2006-01-02 15:04:05.000000000+00:00")
+	macDrop.StepCount = 9
+	if err := store.MergeSummaries(macDBPath, []store.MergeItem{{Summary: macDrop}}); err != nil {
+		t.Fatal(err)
+	}
+	macPushRes, err := mac.engine.Push(PushOptions{})
+	if err != nil {
+		t.Fatalf("mac resurrection push: %v", err)
+	}
+	if len(macPushRes.Exported) == 0 {
+		t.Fatalf("expected newer edited cDrop to be re-exported")
+	}
+	if _, err := os.Stat(filepath.Join(mac.repoDir, "conversations", cDrop, "summary.json")); err != nil {
+		t.Fatalf("expected resurrected cDrop in repo: %v", err)
+	}
+	tombsAfter, _, err := tombstones.Load(mac.repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, stillTomb := tombsAfter.Conversations[cDrop]; stillTomb {
+		t.Fatalf("expected tombstone for resurrected cDrop to be cleared")
 	}
 }

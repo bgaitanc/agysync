@@ -112,6 +112,55 @@ func TestSanitizeSlugWindowsReserved(t *testing.T) {
 	}
 }
 
+func TestRemoveArchivedConversationCleansEmptyDirs(t *testing.T) {
+	tmp := t.TempDir()
+	archiveDir := filepath.Join(tmp, "archive")
+
+	dropID := "11111111-2222-3333-4444-555555555555"
+	keepID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+	if _, err := ExportConversation(ExportOptions{
+		Summary: &store.SummaryRecord{
+			ConversationID:   dropID,
+			Title:            "Drop Me",
+			LastModifiedTime: "2026-12-08 10:00:00+00:00",
+		},
+		ProjectName: "empty-proj",
+		ArchiveRoot: archiveDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keepPath, err := ExportConversation(ExportOptions{
+		Summary: &store.SummaryRecord{
+			ConversationID:   keepID,
+			Title:            "Keep Me",
+			LastModifiedTime: "2026-12-08 10:00:00+00:00",
+		},
+		ProjectName: "kept-proj",
+		ArchiveRoot: archiveDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := RemoveArchivedConversation(archiveDir, dropID)
+	if err != nil {
+		t.Fatalf("RemoveArchivedConversation failed: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	if _, err := os.Stat(filepath.Join(archiveDir, "empty-proj")); !os.IsNotExist(err) {
+		t.Fatalf("expected empty-proj subdir to be cleaned up")
+	}
+	if _, err := os.Stat(keepPath); err != nil {
+		t.Fatalf("expected sibling conversation %q to remain: %v", keepPath, err)
+	}
+	if _, err := os.Stat(archiveDir); err != nil {
+		t.Fatalf("expected archive root %q to remain: %v", archiveDir, err)
+	}
+}
+
 func jsonQuote(s string) string {
 	b := strings.ReplaceAll(s, `\`, `\\`)
 	b = strings.ReplaceAll(b, `"`, `\"`)

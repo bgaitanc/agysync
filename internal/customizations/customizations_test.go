@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
 func TestPushPullMultiMachineSkillsRulesPluginsAndMCP(t *testing.T) {
@@ -215,5 +217,183 @@ func TestOptInMCPConfigSync(t *testing.T) {
 	}, false)
 	if err != nil || pullOn.ImportedCount != 1 {
 		t.Fatalf("expected MCP imported when enabled, got %+v err=%v", pullOn, err)
+	}
+}
+
+func TestCustomizationsPruneAndZombieProtection(t *testing.T) {
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "repo")
+	aGem := filepath.Join(tmp, "a", ".gemini")
+	aCfg := filepath.Join(aGem, "config")
+	bGem := filepath.Join(tmp, "b", ".gemini")
+	bCfg := filepath.Join(bGem, "config")
+
+	tOld := time.Now().UTC().Add(-10 * time.Minute)
+	mustWrite := func(p, content string, mtime time.Time) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !mtime.IsZero() {
+			if err := os.Chtimes(p, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Initial state on A: GEMINI.md, skills.json, skill-drop, skill-keep (with SKILL.md + extra.txt), mcp_config.json
+	mustWrite(filepath.Join(aGem, "GEMINI.md"), "# Rule\n", tOld)
+	mustWrite(filepath.Join(aCfg, "skills.json"), `{"enabled":["skill-keep"]}`, tOld)
+	mustWrite(filepath.Join(aCfg, "skills", "skill-drop", "SKILL.md"), "drop", tOld)
+	mustWrite(filepath.Join(aCfg, "skills", "skill-keep", "SKILL.md"), "keep", tOld)
+	mustWrite(filepath.Join(aCfg, "skills", "skill-keep", "scripts", "extra.txt"), "extra", tOld)
+	mustWrite(filepath.Join(aCfg, "mcp_config.json"), `{"mcpServers":{}}`, tOld)
+
+	tombs := tombstones.New()
+	aOpts := Options{
+		MachineName:      "machine-a",
+		GeminiDir:        aGem,
+		ConfigDir:        aCfg,
+		RepoDir:          repoDir,
+		IncludeRules:     true,
+		IncludeSkills:    true,
+		IncludeMCPConfig: true,
+		Tombstones:       tombs,
+	}
+	bOpts := Options{
+		MachineName:      "machine-b",
+		GeminiDir:        bGem,
+		ConfigDir:        bCfg,
+		RepoDir:          repoDir,
+		IncludeRules:     true,
+		IncludeSkills:    true,
+		IncludeMCPConfig: true,
+		Tombstones:       tombs,
+	}
+
+	if _, err := Push(aOpts, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Pull(bOpts, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Machine B also creates an unpushed local skill that was NEVER pushed to repo.
+	mustWrite(filepath.Join(bCfg, "skills", "b-unpushed", "SKILL.md"), "local only", tOld)
+
+	// Machine A deletes: GEMINI.md, skills.json, skill-drop, skill-keep/scripts/extra.txt, mcp_config.json
+	_ = os.Remove(filepath.Join(aGem, "GEMINI.md"))
+	_ = os.Remove(filepath.Join(aCfg, "skills.json"))
+	_ = os.RemoveAll(filepath.Join(aCfg, "skills", "skill-drop"))
+	_ = os.Remove(filepath.Join(aCfg, "skills", "skill-keep", "scripts", "extra.txt"))
+	_ = os.Remove(filepath.Join(aCfg, "mcp_config.json"))
+
+	// Dry-run push --prune on A should not mutate repo or tombstones.
+	aPruneDry := aOpts
+	aPruneDry.Prune = true
+	aPruneDry.Tombstones = tombs.Clone()
+	dryRes, err := Push(aPruneDry, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dryRes.PrunedSkills) != 1 || len(dryRes.PrunedFiles) != 4 {
+		t.Fatalf("unexpected dry-run prune result: %+v", dryRes)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "customizations", "skills", "skill-drop", "SKILL.md")); err != nil {
+		t.Fatalf("dry-run push --prune should not delete repo skill")
+	}
+
+	// Real push --prune on A.
+	aPrune := aOpts
+	aPrune.Prune = true
+	pRes, err := Push(aPrune, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pRes.PrunedSkills) != 1 || pRes.PrunedSkills[0] != "skill-drop" || len(pRes.PrunedFiles) != 4 {
+		t.Fatalf("unexpected push --prune result: %+v", pRes)
+	}
+	if _, ok := tombs.Skills["skill-drop"]; !ok {
+		t.Fatalf("expected tombstone for skill-drop")
+	}
+	for _, rk := range []string{"rules/GEMINI.md", "skills/skills.json", "skills/skill-keep/scripts/extra.txt", "mcp_config.json"} {
+		if _, ok := tombs.Customizations[rk]; !ok {
+			t.Fatalf("expected tombstone for %s", rk)
+		}
+	}
+
+	// Zombie protection: Machine B pushes WITHOUT --prune -> must NOT resurrect deleted skill or files!
+	bPushRes, err := Push(bOpts, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "customizations", "skills", "skill-drop")); !os.IsNotExist(err) {
+		t.Fatalf("zombie skill-drop resurrected by B push")
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "customizations", "rules", "GEMINI.md")); !os.IsNotExist(err) {
+		t.Fatalf("zombie GEMINI.md resurrected by B push")
+	}
+	if bPushRes.SkillFilesExported != 1 { // Only b-unpushed!
+		t.Fatalf("expected only b-unpushed exported, got %+v", bPushRes)
+	}
+
+	// Pull WITHOUT --prune on B leaves all B's items untouched.
+	if pullNoPrune, err := Pull(bOpts, false); err != nil || pullNoPrune.PrunedCount != 0 {
+		t.Fatalf("additive pull should prune nothing: res=%+v err=%v", pullNoPrune, err)
+	}
+	if _, err := os.Stat(filepath.Join(bCfg, "skills", "skill-drop", "SKILL.md")); err != nil {
+		t.Fatalf("skill-drop should still exist after non-prune pull")
+	}
+
+	// Modify skill-keep/scripts/extra.txt locally on B to be NEWER than tombstone -> should be protected on pull --prune.
+	tFuture := time.Now().UTC().Add(5 * time.Minute)
+	mustWrite(filepath.Join(bCfg, "skills", "skill-keep", "scripts", "extra.txt"), "edited locally newer", tFuture)
+
+	bPrune := bOpts
+	bPrune.Prune = true
+	pullPrune, err := Pull(bPrune, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pullPrune.PrunedCount != 4 || pullPrune.SkippedCount != 3 {
+		t.Fatalf("unexpected pullPrune counts: %+v", pullPrune)
+	}
+	if _, err := os.Stat(filepath.Join(bCfg, "skills", "skill-drop")); !os.IsNotExist(err) {
+		t.Fatalf("expected skill-drop removed on B")
+	}
+	if _, err := os.Stat(filepath.Join(bGem, "GEMINI.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected GEMINI.md removed on B")
+	}
+	if _, err := os.Stat(filepath.Join(bCfg, "skills.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected skills.json removed on B")
+	}
+	if _, err := os.Stat(filepath.Join(bCfg, "mcp_config.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected mcp_config.json removed on B")
+	}
+	if _, err := os.Stat(filepath.Join(bCfg, "skills", "skill-keep", "scripts", "extra.txt")); err != nil {
+		t.Fatalf("newer local extra.txt should have been protected: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bCfg, "skills", "b-unpushed", "SKILL.md")); err != nil {
+		t.Fatalf("unpushed b-unpushed skill MUST survive pull --prune: %v", err)
+	}
+
+	// ForceOverwrite on pull --prune removes even the newer local extra.txt and cleans empty scripts/ dir.
+	bPruneForce := bPrune
+	bPruneForce.ForceOverwrite = true
+	pullForce, err := Pull(bPruneForce, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pullForce.PrunedCount != 1 {
+		t.Fatalf("expected forced prune of extra.txt, got %+v", pullForce)
+	}
+	if _, err := os.Stat(filepath.Join(bCfg, "skills", "skill-keep", "scripts")); !os.IsNotExist(err) {
+		t.Fatalf("expected empty scripts/ subdir to be removed")
+	}
+	if _, err := os.Stat(filepath.Join(bCfg, "skills", "skill-keep", "SKILL.md")); err != nil {
+		t.Fatalf("skill-keep/SKILL.md must remain: %v", err)
 	}
 }

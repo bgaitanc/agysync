@@ -81,6 +81,7 @@ const (
 	KeyStatusDisabled        Key = "status.disabled"
 	KeyStatusCustomizations  Key = "status.customizations"
 	KeyStatusCustPending     Key = "status.cust_pending"
+	KeyStatusPendingPrunes   Key = "status.pending_prunes"
 	KeyStatusOnlyLocal       Key = "status.only_local"
 	KeyStatusOnlyRepo        Key = "status.only_repo"
 	KeyStatusLocalNewer      Key = "status.local_newer"
@@ -95,10 +96,12 @@ const (
 	KeyPushFlagNoGitPush     Key = "push.flag.no_git_push"
 	KeyPushFlagIncThinking   Key = "push.flag.include_thinking"
 	KeyPushFlagForce         Key = "push.flag.force"
+	KeyPushFlagPrune         Key = "push.flag.prune"
 	KeyPushFlagMessage       Key = "push.flag.message"
 	KeyPushErr               Key = "push.err"
 	KeyPushGitCommitHint     Key = "push.git_commit_hint"
 	KeyPushCompleted         Key = "push.completed"
+	KeyPushPruned            Key = "push.pruned"
 	KeyPushCustomizations    Key = "push.customizations"
 	KeyPushGitStatus         Key = "push.git_status"
 	KeyPushUnmappedURIs      Key = "push.unmapped_uris"
@@ -110,12 +113,17 @@ const (
 	KeyPullFlagNoBackup      Key = "pull.flag.no_backup"
 	KeyPullFlagForceOver     Key = "pull.flag.force_overwrite"
 	KeyPullFlagRefreshHub    Key = "pull.flag.refresh_hub_cache"
+	KeyPullFlagPrune         Key = "pull.flag.prune"
 	KeyPullErr               Key = "pull.err"
 	KeyPullBackupCreated     Key = "pull.backup_created"
 	KeyPullSummary           Key = "pull.summary"
+	KeyPullPruned            Key = "pull.pruned"
 	KeyPullNewProjects       Key = "pull.new_projects"
 	KeyPullDedupProjects     Key = "pull.dedup_projects"
+	KeyPullRenamedProjects   Key = "pull.renamed_projects"
+	KeyPullPrunedProjects    Key = "pull.pruned_projects"
 	KeyPullCustomizations    Key = "pull.customizations"
+	KeyPullCustomizationsPruned Key = "pull.customizations_pruned"
 	KeyPullHubCacheRefreshed Key = "pull.hub_cache_refreshed"
 	KeyPullUnmappedURIs      Key = "pull.unmapped_uris"
 
@@ -178,6 +186,7 @@ const (
 	KeySyncCreateBackupErr   Key = "sync.create_backup_err"
 	KeySyncUUIDNotFound      Key = "sync.uuid_not_found"
 	KeySyncUUIDAmbiguous     Key = "sync.uuid_ambiguous"
+	KeySyncPruneWithOnlyErr  Key = "sync.prune_with_only_err"
 	KeySyncBrainOversized    Key = "sync.brain_oversized"
 	KeySyncReasonNew         Key = "sync.reason.new"
 	KeySyncReasonForced      Key = "sync.reason.forced"
@@ -185,9 +194,11 @@ const (
 	KeySyncReasonRemoteNewer Key = "sync.reason.remote_newer"
 	KeySyncReasonLocalNewer  Key = "sync.reason.local_newer"
 	KeySyncReasonSameDateSteps Key = "sync.reason.same_date_more_steps"
+	KeySyncReasonMetaChanged Key = "sync.reason.meta_changed"
 	KeySyncReasonUnchanged   Key = "sync.reason.unchanged"
 	KeySyncReasonRemoteSteps Key = "sync.reason.remote_more_steps"
 	KeySyncReasonKeepLocal   Key = "sync.reason.keep_local"
+	KeySyncReasonPruned      Key = "sync.reason.pruned"
 
 	// internal/customizations
 	KeyCustSkippedOversized  Key = "cust.skipped_oversized"
@@ -197,6 +208,10 @@ const (
 	KeyCustReasonForced      Key = "cust.reason.forced"
 	KeyCustReasonRemoteNewer Key = "cust.reason.remote_newer"
 	KeyCustReasonLocalNewer  Key = "cust.reason.local_newer"
+	KeyCustReasonPruned      Key = "cust.reason.pruned"
+
+	// internal/projects
+	KeyProjReasonLocalNewer  Key = "proj.reason.local_newer"
 )
 
 // Translator renders localized messages using a concrete Locale catalog.

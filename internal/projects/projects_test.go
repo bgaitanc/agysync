@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/bgaitanc/agysync/internal/pathmap"
+	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
 func TestExportAndDeduplicateProjectsLinuxToWindows(t *testing.T) {
@@ -106,5 +108,220 @@ func TestExportAndDeduplicateProjectsLinuxToWindows(t *testing.T) {
 	uris := extractFolderURIs(newDoc)
 	if len(uris) != 1 || uris[0] != "file:///C:/Users/brian/Source/gentoo-only" {
 		t.Fatalf("translated windows URI = %v", uris)
+	}
+}
+
+func TestProjectRenameSyncAndTimestampProtection(t *testing.T) {
+	tmp := t.TempDir()
+	linuxProjects := filepath.Join(tmp, "linux-projects")
+	repoProjects := filepath.Join(tmp, "repo-projects")
+	winProjects := filepath.Join(tmp, "win-projects")
+	_ = os.MkdirAll(linuxProjects, 0o755)
+	_ = os.MkdirAll(winProjects, 0o755)
+
+	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(10 * time.Minute)
+	t2 := t0.Add(20 * time.Minute)
+
+	linuxMapper := pathmap.New(map[string]string{"source": "/home/brian/Source"}, "linux")
+	winMapper := pathmap.New(map[string]string{"source": `C:\Users\brian\Source`}, "windows")
+
+	// Deduplicated shared project (linux-id-1 vs win-id-1) and exact-ID project (shared-id-2).
+	writeProj := func(dir, file, id, name, folderURI, allowCmd string, mtime time.Time) {
+		t.Helper()
+		p := filepath.Join(dir, file)
+		doc := map[string]any{
+			"id":   id,
+			"name": name,
+			"projectResources": map[string]any{
+				"resources": []any{map[string]any{"folderUri": folderURI}},
+			},
+			"permissionGrants": map[string]any{
+				"allow":      map[string]any{"commands": []string{allowCmd}},
+				"v2Migrated": true,
+			},
+			"settings": map[string]any{"theme": "keep-local"},
+		}
+		b, _ := json.MarshalIndent(doc, "", "  ")
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeProj(linuxProjects, "linux-id-1.json", "linux-id-1", "Old Shared", "file:///home/brian/Source/shared", "ls", t0)
+	writeProj(linuxProjects, "shared-id-2.json", "shared-id-2", "Old Exact", "file:///home/brian/Source/exact", "cat", t0)
+
+	writeProj(winProjects, "win-id-1.json", "win-id-1", "Old Shared", "file:///C:/Users/brian/Source/shared", "win-allow-keep", t0)
+	writeProj(winProjects, "shared-id-2.json", "shared-id-2", "Old Exact", "file:///C:/Users/brian/Source/exact", "win-exact-keep", t2)
+
+	// Rename both on Linux at t1, push to repo.
+	writeProj(linuxProjects, "linux-id-1.json", "linux-id-1", "Renamed Shared", "file:///home/brian/Source/shared", "ls", t1)
+	writeProj(linuxProjects, "shared-id-2.json", "shared-id-2", "Older Repo Exact", "file:///home/brian/Source/exact", "cat", t1)
+
+	// Also add an already-existing older deduplicated file (win-id-1.json at t0) to verify order independence.
+	if _, err := ExportProjectsWithOptions(linuxProjects, repoProjects, linuxMapper, ExportOptions{MachineName: "linux"}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed an older duplicate in repo under "000-old.json" with older name to test deterministic merge order.
+	oldRepoBytes, _ := json.MarshalIndent(map[string]any{
+		"id":               "000-old-id",
+		"name":             "Stale Earlier Name",
+		"projectResources": map[string]any{"resources": []any{map[string]any{"folderUri": "agysync://root/source/shared"}}},
+	}, "", "  ")
+	_ = os.WriteFile(filepath.Join(repoProjects, "000-old-id.json"), oldRepoBytes, 0o644)
+
+	// Windows has shared-id-2 at t2 (newer than t1), win-id-1 at t0 (older than t1).
+	plan, err := MergeProjectsWithOptions(repoProjects, winProjects, winMapper, MergeOptions{DryRun: false})
+	if err != nil {
+		t.Fatalf("MergeProjectsWithOptions failed: %v", err)
+	}
+	if len(plan.RenamedProjects) != 1 || plan.RenamedProjects[0].ID != "win-id-1" || plan.RenamedProjects[0].NewName != "Renamed Shared" {
+		t.Fatalf("unexpected RenamedProjects: %+v", plan.RenamedProjects)
+	}
+
+	// Verify Windows win-id-1 got renamed while preserving Windows folderUri, permissionGrants, and settings.
+	winRaw, _ := os.ReadFile(filepath.Join(winProjects, "win-id-1.json"))
+	var winDoc map[string]any
+	_ = json.Unmarshal(winRaw, &winDoc)
+	if winDoc["name"] != "Renamed Shared" {
+		t.Fatalf("win-id-1 name = %v, want Renamed Shared", winDoc["name"])
+	}
+	if uris := extractFolderURIs(winDoc); len(uris) != 1 || uris[0] != "file:///C:/Users/brian/Source/shared" {
+		t.Fatalf("win-id-1 folderUri clobbered: %v", uris)
+	}
+	pg := winDoc["permissionGrants"].(map[string]any)
+	allow := pg["allow"].(map[string]any)
+	cmds := allow["commands"].([]any)
+	if len(cmds) != 1 || cmds[0] != "win-allow-keep" {
+		t.Fatalf("win-id-1 permissionGrants clobbered: %v", pg)
+	}
+
+	// Verify shared-id-2 (t2 > t1) was NOT overwritten by older repo rename.
+	exactRaw, _ := os.ReadFile(filepath.Join(winProjects, "shared-id-2.json"))
+	var exactDoc map[string]any
+	_ = json.Unmarshal(exactRaw, &exactDoc)
+	if exactDoc["name"] != "Old Exact" {
+		t.Fatalf("newer local project shared-id-2 was overwritten: got %v", exactDoc["name"])
+	}
+}
+
+func TestProjectPruneAndZombieProtection(t *testing.T) {
+	tmp := t.TempDir()
+	linuxProjects := filepath.Join(tmp, "linux-projects")
+	repoProjects := filepath.Join(tmp, "repo-projects")
+	winProjects := filepath.Join(tmp, "win-projects")
+	_ = os.MkdirAll(linuxProjects, 0o755)
+	_ = os.MkdirAll(winProjects, 0o755)
+
+	t0 := time.Now().UTC().Add(-10 * time.Minute)
+
+	writeProj := func(dir, file, id, name, folderURI string, mtime time.Time) {
+		t.Helper()
+		p := filepath.Join(dir, file)
+		doc := map[string]any{
+			"id":               id,
+			"name":             name,
+			"projectResources": map[string]any{"resources": []any{map[string]any{"folderUri": folderURI}}},
+		}
+		b, _ := json.MarshalIndent(doc, "", "  ")
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, mtime, mtime)
+	}
+
+	writeProj(linuxProjects, "linux-shared.json", "linux-shared", "Shared", "file:///home/brian/Source/shared", t0)
+	writeProj(linuxProjects, "linux-keep.json", "linux-keep", "Kept", "file:///home/brian/Source/kept", t0)
+
+	writeProj(winProjects, "win-shared.json", "win-shared", "Shared", "file:///C:/Users/brian/Source/shared", t0)
+	writeProj(winProjects, "win-unpushed.json", "win-unpushed", "Unpushed Win", "file:///C:/Users/brian/Source/win-only", t0)
+
+	linuxMapper := pathmap.New(map[string]string{"source": "/home/brian/Source"}, "linux")
+	winMapper := pathmap.New(map[string]string{"source": `C:\Users\brian\Source`}, "windows")
+
+	tombs := tombstones.New()
+	if _, err := ExportProjectsWithOptions(linuxProjects, repoProjects, linuxMapper, ExportOptions{MachineName: "linux", Tombstones: tombs}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete linux-shared on Linux and run push --prune.
+	_ = os.Remove(filepath.Join(linuxProjects, "linux-shared.json"))
+	expRes, err := ExportProjectsWithOptions(linuxProjects, repoProjects, linuxMapper, ExportOptions{
+		MachineName: "linux",
+		Prune:       true,
+		Tombstones:  tombs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(expRes.Pruned) != 1 || expRes.Pruned[0] != "linux-shared" {
+		t.Fatalf("Pruned = %v, want [linux-shared]", expRes.Pruned)
+	}
+	if _, err := os.Stat(filepath.Join(repoProjects, "linux-shared.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected repo linux-shared.json removed")
+	}
+	if _, hasTomb := tombs.Projects["linux-shared"]; !hasTomb {
+		t.Fatalf("expected tombstone for linux-shared")
+	}
+
+	// Zombie protection: Machine C (Windows) runs push WITHOUT --prune before pulling.
+	// It still has win-shared (older than DeletedAt), so it must NOT resurrect it!
+	expWin, err := ExportProjectsWithOptions(winProjects, repoProjects, winMapper, ExportOptions{
+		MachineName: "windows",
+		Prune:       false,
+		Tombstones:  tombs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repoProjects, "win-shared.json")); !os.IsNotExist(err) {
+		t.Fatalf("zombie protection failed: win-shared resurrected in repo")
+	}
+	if expWin.Exported != 1 { // Only win-unpushed should export!
+		t.Fatalf("expWin.Exported = %d, want 1 (only win-unpushed)", expWin.Exported)
+	}
+
+	// Now Windows runs pull --prune: win-shared (deduplicated by folder key!) is pruned,
+	// while win-unpushed and linux-keep stay intact!
+	plan, err := MergeProjectsWithOptions(repoProjects, winProjects, winMapper, MergeOptions{
+		DryRun:     false,
+		Prune:      true,
+		Tombstones: tombs,
+	})
+	if err != nil {
+		t.Fatalf("MergeProjectsWithOptions prune failed: %v", err)
+	}
+	if len(plan.PrunedProjects) != 1 || plan.PrunedProjects[0].ID != "win-shared" || plan.PrunedProjects[0].SkippedLocalNewer {
+		t.Fatalf("unexpected PrunedProjects: %+v", plan.PrunedProjects)
+	}
+	if _, err := os.Stat(filepath.Join(winProjects, "win-shared.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected win-shared.json to be pruned")
+	}
+	if _, err := os.Stat(filepath.Join(winProjects, "win-unpushed.json")); err != nil {
+		t.Fatalf("unpushed win-unpushed.json must survive pull --prune: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(winProjects, "linux-keep.json")); err != nil {
+		t.Fatalf("linux-keep.json should be imported: %v", err)
+	}
+
+	// Local newer protection on pull --prune: if local project was modified AFTER tombstone DeletedAt, skip pruning.
+	future := time.Now().UTC().Add(5 * time.Minute)
+	writeProj(winProjects, "win-recreated.json", "linux-shared", "Recreated Local", "file:///C:/Users/brian/Source/shared", future)
+	plan2, err := MergeProjectsWithOptions(repoProjects, winProjects, winMapper, MergeOptions{
+		DryRun:     false,
+		Prune:      true,
+		Tombstones: tombs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan2.PrunedProjects) != 1 || !plan2.PrunedProjects[0].SkippedLocalNewer {
+		t.Fatalf("expected newer local project to be protected from prune, got %+v", plan2.PrunedProjects)
+	}
+	if _, err := os.Stat(filepath.Join(winProjects, "win-recreated.json")); err != nil {
+		t.Fatalf("protected local project should still exist: %v", err)
 	}
 }

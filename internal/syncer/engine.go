@@ -16,6 +16,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/pathmap"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
+	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
 // Engine coordinates backup, path translation, Git operations, and safe SQLite merging.
@@ -55,7 +56,7 @@ func (e *Engine) tr() *i18n.Translator {
 	return i18n.Default()
 }
 
-func (e *Engine) customizationOptions(forceOverwrite bool) customizations.Options {
+func (e *Engine) customizationOptions(forceOverwrite, prune, forcePush bool, tombs *tombstones.Store) customizations.Options {
 	geminiDir := strings.TrimSpace(e.Cfg.GeminiDir)
 	if geminiDir == "" && strings.TrimSpace(e.Cfg.ConfigDir) != "" {
 		parent := filepath.Dir(filepath.Clean(e.Cfg.ConfigDir))
@@ -74,6 +75,9 @@ func (e *Engine) customizationOptions(forceOverwrite bool) customizations.Option
 		IncludeMCPConfig:       e.Cfg.Sync.MCPConfigEnabled(),
 		MaxFileSizeBytes:       int64(e.Cfg.Sync.MaxFileSizeMB) * 1024 * 1024,
 		ForceOverwrite:         forceOverwrite,
+		ForcePush:              forcePush,
+		Prune:                  prune,
+		Tombstones:             tombs,
 		Translator:             e.tr(),
 	}
 }

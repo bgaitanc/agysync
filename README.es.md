@@ -251,16 +251,18 @@ agysync pull
   - `--no-git-push`: hace commit local en `repo_path` sin ejecutar `git push`.
   - `--include-thinking`: incluye bloques `<details>` con el razonamiento en los `.md`.
   - `--force`: re-exporta aunque no hayan cambiado la fecha ni el número de pasos.
+  - `--prune`: elimina del repositorio de sincronización conversaciones, archivos `.md` archivados, proyectos, skills, reglas globales y `mcp_config.json` (si está habilitado) borrados localmente, y registra tombstones en `deletions.json` (se puede previsualizar con `--dry-run`; incompatible con `--only`).
   - `--message "..."`: mensaje de commit personalizado.
 
 - **`agysync pull`**
-  Importa de forma aditiva conversaciones nuevas o más recientes. **Falla inmediatamente si Antigravity está en ejecución.** Crea un respaldo `pre-sync` automático antes de escribir.
+  Importa de forma aditiva conversaciones nuevas o más recientes (incluyendo renombres de título/anotación y cambios de nombre en proyectos existentes, preservando permisos y rutas locales). **Falla inmediatamente si Antigravity está en ejecución.** Crea un respaldo `pre-sync` automático antes de escribir.
   Flags:
   - `--only <uuid>`: importa solo una conversación.
-  - `--dry-run`: muestra exactamente qué se importaría o deduplicaría sin tocar `~/.gemini/`.
+  - `--dry-run`: muestra exactamente qué se importaría, renombraría, deduplicaría o eliminaría sin tocar `~/.gemini/`.
   - `--no-backup`: omite el respaldo automático `pre-sync`.
   - `--force-overwrite`: sobreescribe aunque la versión local tenga un `last_modified_time` más reciente.
   - `--refresh-hub-cache`: elimina `agyhub_summaries_proto.pb` (respaldado previamente) para que Antigravity regenere el caché de interfaz desde `conversation_summaries.db`.
+  - `--prune`: propaga a este equipo las eliminaciones registradas en `deletions.json` sin tocar elementos locales no subidos ni ediciones locales más recientes, con recuperación completa mediante respaldo `pre-sync` vía `restore-backup` (incompatible con `--only`).
 
 - **`agysync export-md`**
   Exporta conversaciones locales a archivos Markdown sin necesidad de repositorio ni Git.
@@ -285,6 +287,7 @@ agysync pull
 antigravity-sync-data/
 ├── .gitattributes
 ├── manifest.json
+├── deletions.json
 ├── archive/
 │   └── <proyecto>/
 │       └── 2026-01-15-api-refactor-a1b2c3d4.md
@@ -298,6 +301,7 @@ antigravity-sync-data/
 │       └── <skill-name>/
 │           └── SKILL.md
 ├── projects/
+│   ├── metadata.json
 │   └── <project_id>.json
 └── conversations/
     └── <uuid>/

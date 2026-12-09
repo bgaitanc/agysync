@@ -5,8 +5,10 @@ import (
 	"sort"
 
 	"github.com/bgaitanc/agysync/internal/customizations"
+	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
+	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
 // ConvBrief summarizes one conversation for status reporting.
@@ -19,17 +21,21 @@ type ConvBrief struct {
 
 // StatusReport summarizes local vs repository synchronization state without mutating disk.
 type StatusReport struct {
-	Running        *safety.RunningProcessInfo
-	RepoExists     bool
-	LocalCount     int
-	RepoCount      int
-	OnlyLocal      []ConvBrief
-	OnlyRepo       []ConvBrief
-	RepoNewer      []ConvBrief
-	LocalNewer     []ConvBrief
-	SyncedCount    int
-	Customizations *customizations.StatusResult
-	UnmappedURIs   []string
+	Running             *safety.RunningProcessInfo
+	RepoExists          bool
+	LocalCount          int
+	RepoCount           int
+	OnlyLocal           []ConvBrief
+	OnlyRepo            []ConvBrief
+	RepoNewer           []ConvBrief
+	LocalNewer          []ConvBrief
+	SyncedCount         int
+	PendingPruneConvs   int
+	PendingPruneProjects int
+	PendingPruneSkills  int
+	PendingPruneFiles   int
+	Customizations      *customizations.StatusResult
+	UnmappedURIs        []string
 }
 
 // Status inspects local Antigravity state and the local clone of the data repository.
@@ -50,6 +56,10 @@ func (e *Engine) Status() (*StatusReport, error) {
 		return nil, err
 	}
 	remoteMap, remoteIDs, err := e.scanRepoConversations()
+	if err != nil {
+		return nil, err
+	}
+	tombs, _, err := tombstones.Load(e.Cfg.RepoPath)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +103,17 @@ func (e *Engine) Status() (*StatusReport, error) {
 		} else if rc.summary.StepCount > loc.StepCount {
 			rep.RepoNewer = append(rep.RepoNewer, ConvBrief{ID: cid, Title: rc.summary.Title, LastModifiedTime: rc.summary.LastModifiedTime, StepCount: rc.summary.StepCount})
 		} else {
-			rep.SyncedCount++
+			localAnnPath := filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt")
+			action, _, diff := classifyMetadataDiff(rc.summary, loc, localAnnPath, rc.annPath, e.tr())
+			if diff {
+				if action == PullSkipLocalNewer {
+					rep.LocalNewer = append(rep.LocalNewer, ConvBrief{ID: cid, Title: loc.Title, LastModifiedTime: loc.LastModifiedTime, StepCount: loc.StepCount})
+				} else {
+					rep.RepoNewer = append(rep.RepoNewer, ConvBrief{ID: cid, Title: rc.summary.Title, LastModifiedTime: rc.summary.LastModifiedTime, StepCount: rc.summary.StepCount})
+				}
+			} else {
+				rep.SyncedCount++
+			}
 		}
 	}
 
@@ -113,10 +133,50 @@ func (e *Engine) Status() (*StatusReport, error) {
 		})
 	}
 
+	if tombs != nil {
+		for cid, tomb := range tombs.Conversations {
+			if !tombstones.IsSafeSingleSegment(cid) {
+				continue
+			}
+			if _, inRepo := remoteMap[cid]; inRepo {
+				continue
+			}
+			loc, hasLoc := localMap[cid]
+			existsLocally := hasLoc ||
+				fileExists(filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt")) ||
+				dirExists(filepath.Join(e.Cfg.AntigravityDir, "brain", cid))
+			if !existsLocally {
+				continue
+			}
+			if hasLoc {
+				locT, locErr := store.ParseTimestamp(loc.LastModifiedTime)
+				if locErr == nil && !tomb.DeletedAt.IsZero() && locT.After(tomb.DeletedAt) {
+					continue
+				}
+			}
+			rep.PendingPruneConvs++
+		}
+
+		if projPlan, pErr := projects.MergeProjectsWithOptions(
+			filepath.Join(e.Cfg.RepoPath, "projects"),
+			filepath.Join(e.Cfg.ConfigDir, "projects"),
+			e.Mapper,
+			projects.MergeOptions{DryRun: true, Prune: true, Tombstones: tombs},
+		); pErr == nil {
+			for _, p := range projPlan.PrunedProjects {
+				if !p.SkippedLocalNewer {
+					rep.PendingPruneProjects++
+				}
+			}
+		}
+	}
+
 	sort.Slice(rep.OnlyLocal, func(i, j int) bool { return rep.OnlyLocal[i].ID < rep.OnlyLocal[j].ID })
 	sort.Slice(rep.OnlyRepo, func(i, j int) bool { return rep.OnlyRepo[i].ID < rep.OnlyRepo[j].ID })
-	if custStatus, err := customizations.Status(e.customizationOptions(false)); err == nil {
+	if custStatus, err := customizations.Status(e.customizationOptions(false, false, false, tombs)); err == nil {
 		rep.Customizations = custStatus
+		rep.PendingPruneSkills = custStatus.PendingPruneSkills
+		rep.PendingPruneFiles = custStatus.PendingPruneFiles
 	}
 	rep.UnmappedURIs = e.Mapper.Unmapped()
 	return rep, nil

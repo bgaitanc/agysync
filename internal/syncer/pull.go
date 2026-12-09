@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/gitrepo"
@@ -14,6 +15,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/protofix"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
+	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
 // ErrAntigravityRunning is returned when pull is aborted because Antigravity is running.
@@ -27,13 +29,14 @@ type AntigravityRunningError struct {
 func (e *AntigravityRunningError) Error() string { return e.Message }
 func (e *AntigravityRunningError) Unwrap() error { return ErrAntigravityRunning }
 
-// PullOptions configures an additive import from the data repository into local Antigravity dirs.
+// PullOptions configures an import from the data repository into local Antigravity dirs.
 type PullOptions struct {
 	OnlyUUID        string
 	DryRun          bool
 	NoBackup        bool
 	ForceOverwrite  bool
 	RefreshHubCache bool
+	Prune           bool
 	SkipGit         bool
 }
 
@@ -43,6 +46,7 @@ type PullActionKind string
 const (
 	PullImportNew      PullActionKind = "import"
 	PullUpdate         PullActionKind = "update"
+	PullPrune          PullActionKind = "prune"
 	PullSkipLocalNewer PullActionKind = "skip_local_newer"
 	PullSkipUnchanged  PullActionKind = "skip_unchanged"
 )
@@ -63,6 +67,7 @@ type PullReport struct {
 	BackupPath        string
 	ImportedCount     int
 	UpdatedCount      int
+	PrunedCount       int
 	SkippedCount      int
 	HubCacheRefreshed bool
 	UnmappedURIs      []string
@@ -83,6 +88,10 @@ type remoteConversation struct {
 // Pull imports new or newer conversations from the sync repository into local Antigravity storage
 // in a strictly additive manner. It refuses to write if Antigravity appears to be running.
 func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
+	if opts.Prune && strings.TrimSpace(opts.OnlyUUID) != "" {
+		return nil, fmt.Errorf("%s", e.tr().T(i18n.KeySyncPruneWithOnlyErr))
+	}
+
 	report := &PullReport{}
 
 	if !opts.DryRun && e.RunningChecker != nil {
@@ -106,6 +115,11 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		}
 	}
 
+	tombs, _, err := tombstones.Load(e.Cfg.RepoPath)
+	if err != nil {
+		return nil, err
+	}
+
 	remoteMap, allRemoteIDs, err := e.scanRepoConversations()
 	if err != nil {
 		return nil, err
@@ -117,7 +131,12 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 
 	repoProjectsDir := filepath.Join(e.Cfg.RepoPath, "projects")
 	localProjectsDir := filepath.Join(e.Cfg.ConfigDir, "projects")
-	projPlan, err := projects.MergeProjects(repoProjectsDir, localProjectsDir, e.Mapper, true)
+	projPlan, err := projects.MergeProjectsWithOptions(repoProjectsDir, localProjectsDir, e.Mapper, projects.MergeOptions{
+		DryRun:         true,
+		ForceOverwrite: opts.ForceOverwrite,
+		Prune:          opts.Prune,
+		Tombstones:     tombs,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("plan project merge: %w", err)
 	}
@@ -136,8 +155,9 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		rc := remoteMap[cid]
 		localSum, hasLocalSummary := localSummaries[cid]
 		localDBExists := fileExists(filepath.Join(e.Cfg.AntigravityDir, "conversations", cid+".db"))
+		localAnnPath := filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt")
 
-		action, reason := classifyPullAction(rc.summary, localSum, hasLocalSummary, localDBExists, opts.ForceOverwrite, e.tr())
+		action, reason := classifyPullAction(rc.summary, localSum, hasLocalSummary, localDBExists, localAnnPath, rc.annPath, opts.ForceOverwrite, e.tr())
 		rc.action = action
 		rc.reason = reason
 
@@ -161,15 +181,69 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		}
 	}
 
+	var pruneUUIDs []string
+	if opts.Prune && len(tombs.Conversations) > 0 {
+		tombIDs := make([]string, 0, len(tombs.Conversations))
+		for cid := range tombs.Conversations {
+			tombIDs = append(tombIDs, cid)
+		}
+		sort.Strings(tombIDs)
+
+		for _, cid := range tombIDs {
+			if !tombstones.IsSafeSingleSegment(cid) {
+				continue
+			}
+			if _, inRepo := remoteMap[cid]; inRepo {
+				continue
+			}
+			localSum, hasLocalSummary := localSummaries[cid]
+			localDB := filepath.Join(e.Cfg.AntigravityDir, "conversations", cid+".db")
+			localAnn := filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt")
+			localBrain := filepath.Join(e.Cfg.AntigravityDir, "brain", cid)
+			existsLocally := hasLocalSummary || fileExists(localDB) || fileExists(localAnn) || dirExists(localBrain)
+			if !existsLocally {
+				continue
+			}
+
+			tomb := tombs.Conversations[cid]
+			if !opts.ForceOverwrite && hasLocalSummary {
+				locT, locErr := store.ParseTimestamp(localSum.LastModifiedTime)
+				if locErr == nil && !tomb.DeletedAt.IsZero() && locT.After(tomb.DeletedAt) {
+					report.Actions = append(report.Actions, PullConvAction{
+						ConversationID: cid,
+						Title:          localSum.Title,
+						Action:         PullSkipLocalNewer,
+						Reason:         e.tr().T(i18n.KeySyncReasonLocalNewer),
+					})
+					report.SkippedCount++
+					continue
+				}
+			}
+
+			title := tomb.Title
+			if hasLocalSummary && localSum.Title != "" {
+				title = localSum.Title
+			}
+			report.Actions = append(report.Actions, PullConvAction{
+				ConversationID: cid,
+				Title:          title,
+				Action:         PullPrune,
+				Reason:         e.tr().T(i18n.KeySyncReasonPruned),
+			})
+			pruneUUIDs = append(pruneUUIDs, cid)
+			report.PrunedCount++
+		}
+	}
+
 	var custNeedsWrite bool
-	custOpts := e.customizationOptions(opts.ForceOverwrite)
+	custOpts := e.customizationOptions(opts.ForceOverwrite, opts.Prune, false, tombs)
 	if opts.OnlyUUID == "" {
 		custPlan, err := customizations.Pull(custOpts, true)
 		if err != nil {
 			return nil, fmt.Errorf("plan customizations pull: %w", err)
 		}
 		report.Customizations = custPlan
-		custNeedsWrite = custPlan != nil && (custPlan.ImportedCount > 0 || custPlan.UpdatedCount > 0)
+		custNeedsWrite = custPlan != nil && (custPlan.ImportedCount > 0 || custPlan.UpdatedCount > 0 || custPlan.PrunedCount > 0)
 	}
 
 	if opts.DryRun {
@@ -177,20 +251,23 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		return report, nil
 	}
 
-	nothingToWrite := len(toApply) == 0 && len(projPlan.NewProjects) == 0 && !opts.RefreshHubCache && !custNeedsWrite
+	projNeedsWrite := len(projPlan.NewProjects) > 0 || len(projPlan.RenamedProjects) > 0 || hasAppliedProjectPrunes(projPlan)
+	nothingToWrite := len(toApply) == 0 && len(pruneUUIDs) == 0 && !projNeedsWrite && !opts.RefreshHubCache && !custNeedsWrite
 	if nothingToWrite {
 		report.UnmappedURIs = e.Mapper.Unmapped()
 		return report, nil
 	}
 
 	// Create automatic pre-sync backup before writing anything to ~/.gemini/.
+	backupTargets := append([]string(nil), updateUUIDs...)
+	backupTargets = append(backupTargets, pruneUUIDs...)
 	var backupPath string
 	if !opts.NoBackup {
 		bp, _, err := safety.CreatePreSyncBackup(
 			e.Cfg.BackupDir,
 			e.Cfg.AntigravityDir,
 			e.Cfg.ConfigDir,
-			updateUUIDs,
+			backupTargets,
 			e.Cfg.Sync.KeepPreSyncBackups,
 		)
 		if err != nil {
@@ -202,8 +279,13 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 
 	var createdPaths []string
 
-	// 1. Apply project changes (new projects only; deduplicated projects stay mapped in IDRemap).
-	appliedProjPlan, err := projects.MergeProjects(repoProjectsDir, localProjectsDir, e.Mapper, false)
+	// 1. Apply project changes (new projects, renames, deduplicated IDRemap, and prunes).
+	appliedProjPlan, err := projects.MergeProjectsWithOptions(repoProjectsDir, localProjectsDir, e.Mapper, projects.MergeOptions{
+		DryRun:         false,
+		ForceOverwrite: opts.ForceOverwrite,
+		Prune:          opts.Prune,
+		Tombstones:     tombs,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("apply project merge: %w", err)
 	}
@@ -266,6 +348,11 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 			if err != nil {
 				return nil, fmt.Errorf("copy annotation %s: %w", cid, err)
 			}
+			if rc.summary != nil && rc.summary.AnnotationUpdatedAt != "" {
+				if annT, tErr := store.ParseTimestamp(rc.summary.AnnotationUpdatedAt); tErr == nil {
+					_ = os.Chtimes(dstAnn, annT, annT)
+				}
+			}
 			if wasNew {
 				createdPaths = append(createdPaths, dstAnn)
 			}
@@ -308,6 +395,29 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		}
 		if !summariesExisted {
 			createdPaths = append(createdPaths, summariesDB)
+		}
+	}
+
+	// 2e. Remove pruned conversations (already captured in pre-sync backup).
+	if len(pruneUUIDs) > 0 {
+		if err := store.DeleteSummaries(summariesDB, pruneUUIDs); err != nil {
+			return nil, fmt.Errorf("delete pruned summaries: %w", err)
+		}
+		for _, cid := range pruneUUIDs {
+			for _, suffix := range []string{".db", ".db-wal", ".db-shm"} {
+				p := filepath.Join(localConvsDir, cid+suffix)
+				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+					return nil, fmt.Errorf("remove pruned conversation file %q: %w", p, err)
+				}
+			}
+			annP := filepath.Join(localAnnsDir, cid+".pbtxt")
+			if err := os.Remove(annP); err != nil && !os.IsNotExist(err) {
+				return nil, fmt.Errorf("remove pruned annotation %q: %w", annP, err)
+			}
+			brainP := filepath.Join(localBrainRoot, cid)
+			if err := os.RemoveAll(brainP); err != nil {
+				return nil, fmt.Errorf("remove pruned brain %q: %w", brainP, err)
+			}
 		}
 	}
 
@@ -384,7 +494,19 @@ func (e *Engine) scanRepoConversations() (map[string]*remoteConversation, []stri
 	return out, ids, nil
 }
 
-func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, localDBExists, force bool, tr *i18n.Translator) (PullActionKind, string) {
+func hasAppliedProjectPrunes(plan *projects.ProjectMergePlan) bool {
+	if plan == nil {
+		return false
+	}
+	for _, p := range plan.PrunedProjects {
+		if !p.SkippedLocalNewer {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, localDBExists bool, localAnnPath, repoAnnPath string, force bool, tr *i18n.Translator) (PullActionKind, string) {
 	if tr == nil {
 		tr = i18n.Default()
 	}
@@ -411,16 +533,49 @@ func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, loc
 		if remote.StepCount > local.StepCount {
 			return PullUpdate, tr.T(i18n.KeySyncReasonSameDateSteps, remote.StepCount, local.StepCount)
 		}
+		if action, reason, handled := classifyMetadataDiff(remote, local, localAnnPath, repoAnnPath, tr); handled {
+			return action, reason
+		}
 		return PullSkipUnchanged, tr.T(i18n.KeySyncReasonUnchanged)
 	}
 
 	if remote.LastModifiedTime == local.LastModifiedTime && remote.StepCount == local.StepCount {
+		if action, reason, handled := classifyMetadataDiff(remote, local, localAnnPath, repoAnnPath, tr); handled {
+			return action, reason
+		}
 		return PullSkipUnchanged, tr.T(i18n.KeySyncReasonUnchanged)
 	}
 	if remote.StepCount > local.StepCount {
 		return PullUpdate, tr.T(i18n.KeySyncReasonRemoteSteps)
 	}
 	return PullSkipLocalNewer, tr.T(i18n.KeySyncReasonKeepLocal)
+}
+
+func classifyMetadataDiff(remote, local *store.SummaryRecord, localAnnPath, repoAnnPath string, tr *i18n.Translator) (PullActionKind, string, bool) {
+	titleChanged := remote.Title != "" && remote.Title != local.Title
+	annChanged := false
+	if fileExists(repoAnnPath) {
+		if !fileExists(localAnnPath) {
+			annChanged = true
+		} else {
+			h1, e1 := sha256File(repoAnnPath)
+			h2, e2 := sha256File(localAnnPath)
+			if e1 == nil && e2 == nil && h1 != h2 {
+				annChanged = true
+			}
+		}
+	}
+	if !titleChanged && !annChanged {
+		return "", "", false
+	}
+	if fileExists(localAnnPath) && remote.AnnotationUpdatedAt != "" {
+		if remAnnT, annErr := store.ParseTimestamp(remote.AnnotationUpdatedAt); annErr == nil {
+			if st, sErr := os.Stat(localAnnPath); sErr == nil && st.ModTime().UTC().After(remAnnT) {
+				return PullSkipLocalNewer, tr.T(i18n.KeySyncReasonLocalNewer), true
+			}
+		}
+	}
+	return PullUpdate, tr.T(i18n.KeySyncReasonMetaChanged), true
 }
 
 func (e *Engine) makeLocalSummary(remote *store.SummaryRecord, idRemap map[string]string, transform protofix.TransformFunc) *store.SummaryRecord {

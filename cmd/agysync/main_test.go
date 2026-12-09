@@ -431,3 +431,40 @@ func TestCLIConfigRemoteURLWarningDoesNotMutateGitRemote(t *testing.T) {
 		t.Fatalf("expected cleared + warning output, got %q", out.String())
 	}
 }
+
+func TestCLIPushPullPruneRejectsOnlyAndPrintsHelp(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "cfg.yaml")
+	cfg, err := config.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Language = "en"
+	cfg.RepoPath = filepath.Join(tmp, "repo")
+	cfg.AntigravityDir = filepath.Join(tmp, "agy")
+	cfg.ConfigDir = filepath.Join(tmp, "cfg")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, sub := range []string{"push", "pull"} {
+		var out, errOut bytes.Buffer
+		code := run([]string{sub, "--config", cfgPath, "--prune", "--only", "11111111"}, strings.NewReader(""), &out, &errOut)
+		if code != 1 {
+			t.Fatalf("%s --prune --only code = %d, want 1 (err=%q)", sub, code, errOut.String())
+		}
+		if !strings.Contains(errOut.String(), "--prune") || !strings.Contains(errOut.String(), "--only") {
+			t.Fatalf("%s --prune --only unexpected error: %q", sub, errOut.String())
+		}
+
+		out.Reset()
+		errOut.Reset()
+		code = run([]string{sub, "--help"}, strings.NewReader(""), &out, &errOut)
+		if code != 0 {
+			t.Fatalf("%s --help code = %d", sub, code)
+		}
+		if !strings.Contains(errOut.String(), "-prune") {
+			t.Fatalf("%s --help missing -prune flag in %q", sub, errOut.String())
+		}
+	}
+}

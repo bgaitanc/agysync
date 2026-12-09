@@ -10,10 +10,12 @@ import (
 
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/gitrepo"
+	"github.com/bgaitanc/agysync/internal/i18n"
 	"github.com/bgaitanc/agysync/internal/markdown"
 	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/protofix"
 	"github.com/bgaitanc/agysync/internal/store"
+	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
 // PushOptions configures an export + Git push run.
@@ -23,21 +25,36 @@ type PushOptions struct {
 	NoGitPush       bool
 	IncludeThinking bool
 	Force           bool
+	Prune           bool
 	CommitMessage   string
 	SkipGit         bool
 }
 
 // PushReport summarizes the result of a Push operation.
 type PushReport struct {
-	TotalLocal       int
-	Exported         []string
-	SkippedUnchanged []string
-	MarkdownPaths    []string
-	ProjectsExported int
-	Customizations   *customizations.PushResult
-	UnmappedURIs     []string
-	Committed        bool
-	Pushed           bool
+	TotalLocal          int
+	Exported            []string
+	SkippedUnchanged    []string
+	MarkdownPaths       []string
+	ProjectsExported    int
+	PrunedConversations []string
+	PrunedProjects      []string
+	Customizations      *customizations.PushResult
+	UnmappedURIs        []string
+	Committed           bool
+	Pushed              bool
+}
+
+// PrunedTotal returns the total number of conversations, projects, skills, and customization files pruned.
+func (r *PushReport) PrunedTotal() int {
+	if r == nil {
+		return 0
+	}
+	n := len(r.PrunedConversations) + len(r.PrunedProjects)
+	if r.Customizations != nil {
+		n += len(r.Customizations.PrunedSkills) + len(r.Customizations.PrunedFiles)
+	}
+	return n
 }
 
 type repoManifest struct {
@@ -82,6 +99,10 @@ func (e *Engine) ExportMarkdownOnly(outDir, onlyUUID string, includeThinking boo
 // Push exports local conversations (in strictly read-only mode against ~/.gemini/), updates the
 // Markdown archive, and commits/pushes to the configured Git repository.
 func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
+	if opts.Prune && strings.TrimSpace(opts.OnlyUUID) != "" {
+		return nil, fmt.Errorf("%s", e.tr().T(i18n.KeySyncPruneWithOnlyErr))
+	}
+
 	report := &PushReport{}
 
 	if !opts.DryRun && !opts.SkipGit {
@@ -91,6 +112,15 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		if err := gitrepo.PullRebase(e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
+	}
+
+	tombs, origTombBytes, err := tombstones.Load(e.Cfg.RepoPath)
+	if err != nil {
+		return nil, err
+	}
+	workTombs := tombs
+	if opts.DryRun {
+		workTombs = tombs.Clone()
 	}
 
 	localSummaries, allIDs, err := e.scanLocalConversations()
@@ -115,6 +145,16 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 
 	for _, cid := range targetIDs {
 		localSum := localSummaries[cid]
+
+		// Zombie protection: do not resurrect a tombstoned conversation unless modified newer or Force.
+		if tomb, ok := workTombs.Conversations[cid]; ok && !opts.Force {
+			locT, locErr := store.ParseTimestamp(localSum.LastModifiedTime)
+			if locErr == nil && !tomb.DeletedAt.IsZero() && !locT.After(tomb.DeletedAt) {
+				report.SkippedUnchanged = append(report.SkippedUnchanged, cid)
+				continue
+			}
+		}
+
 		convRepoDir := filepath.Join(e.Cfg.RepoPath, "conversations", cid)
 		repoSummaryPath := filepath.Join(convRepoDir, "summary.json")
 		repoDBPath := filepath.Join(convRepoDir, "conversation.db")
@@ -124,6 +164,9 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 
 		// Compute portable summary first so we can check if anything actually changed.
 		portableSum := e.makePortableSummary(localSum, toPortableTransform)
+		if st, sErr := os.Stat(annSrc); sErr == nil && !st.IsDir() {
+			portableSum.AnnotationUpdatedAt = st.ModTime().UTC().Format(time.RFC3339Nano)
+		}
 
 		if !opts.Force && e.isRepoConversationUpToDate(portableSum, annSrc, convRepoDir, repoSummaryPath, repoDBPath) {
 			report.SkippedUnchanged = append(report.SkippedUnchanged, cid)
@@ -134,6 +177,8 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 			report.Exported = append(report.Exported, cid)
 			continue
 		}
+
+		delete(workTombs.Conversations, cid)
 
 		if err := os.MkdirAll(convRepoDir, 0o755); err != nil {
 			return nil, fmt.Errorf("create conv repo dir %q: %w", convRepoDir, err)
@@ -204,28 +249,79 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		report.Exported = append(report.Exported, cid)
 	}
 
+	if opts.Prune && strings.TrimSpace(opts.OnlyUUID) == "" {
+		repoMap, repoIDs, err := e.scanRepoConversations()
+		if err != nil {
+			return nil, err
+		}
+		localSet := make(map[string]struct{}, len(allIDs))
+		for _, id := range allIDs {
+			localSet[id] = struct{}{}
+		}
+		now := time.Now().UTC()
+		for _, cid := range repoIDs {
+			if _, exists := localSet[cid]; exists {
+				continue
+			}
+			if !tombstones.IsSafeSingleSegment(cid) {
+				continue
+			}
+			report.PrunedConversations = append(report.PrunedConversations, cid)
+			if !opts.DryRun {
+				title := ""
+				if rc := repoMap[cid]; rc != nil && rc.summary != nil {
+					title = rc.summary.Title
+				}
+				workTombs.Conversations[cid] = tombstones.ConversationEntry{
+					DeletedAt: now,
+					Machine:   e.Cfg.MachineName,
+					Title:     title,
+				}
+				if err := os.RemoveAll(filepath.Join(e.Cfg.RepoPath, "conversations", cid)); err != nil {
+					return nil, fmt.Errorf("remove pruned repo conversation %s: %w", cid, err)
+				}
+				if _, err := markdown.RemoveArchivedConversation(filepath.Join(e.Cfg.RepoPath, "archive"), cid); err != nil {
+					return nil, fmt.Errorf("remove pruned archive %s: %w", cid, err)
+				}
+			}
+		}
+	}
+
 	if strings.TrimSpace(opts.OnlyUUID) == "" {
-		custRes, err := customizations.Push(e.customizationOptions(false), opts.DryRun, e.Err)
+		custRes, err := customizations.Push(e.customizationOptions(false, opts.Prune, opts.Force, workTombs), opts.DryRun, e.Err)
 		if err != nil {
 			return nil, fmt.Errorf("export customizations: %w", err)
 		}
 		report.Customizations = custRes
 	}
 
+	projRes, err := projects.ExportProjectsWithOptions(
+		filepath.Join(e.Cfg.ConfigDir, "projects"),
+		filepath.Join(e.Cfg.RepoPath, "projects"),
+		e.Mapper,
+		projects.ExportOptions{
+			MachineName: e.Cfg.MachineName,
+			Prune:       opts.Prune,
+			Force:       opts.Force,
+			DryRun:      opts.DryRun,
+			Tombstones:  workTombs,
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("export projects: %w", err)
+	}
+	report.ProjectsExported = projRes.Exported
+	report.PrunedProjects = projRes.Pruned
+
 	if !opts.DryRun {
-		projCount, err := projects.ExportProjects(
-			filepath.Join(e.Cfg.ConfigDir, "projects"),
-			filepath.Join(e.Cfg.RepoPath, "projects"),
-			e.Mapper,
-		)
+		tombChanged, err := workTombs.SaveIfChanged(e.Cfg.RepoPath, origTombBytes)
 		if err != nil {
-			return nil, fmt.Errorf("export projects: %w", err)
+			return nil, err
 		}
-		report.ProjectsExported = projCount
 
 		custChanged := report.Customizations != nil && report.Customizations.ChangedCount() > 0
 		manifestPath := filepath.Join(e.Cfg.RepoPath, "manifest.json")
-		if len(report.Exported) > 0 || report.ProjectsExported > 0 || custChanged || !fileExists(manifestPath) {
+		if len(report.Exported) > 0 || report.ProjectsExported > 0 || custChanged || report.PrunedTotal() > 0 || tombChanged || !fileExists(manifestPath) {
 			if err := store.WriteJSONFile(manifestPath, repoManifest{
 				FormatVersion: 1,
 				LastMachine:   e.Cfg.MachineName,
@@ -238,9 +334,13 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		if !opts.SkipGit {
 			msg := opts.CommitMessage
 			if strings.TrimSpace(msg) == "" {
-				if len(report.Exported) == 0 && custChanged {
+				pruned := report.PrunedTotal()
+				switch {
+				case pruned > 0:
+					msg = fmt.Sprintf("agysync: push %d conv(s), prune %d item(s) from %s", len(report.Exported), pruned, e.Cfg.MachineName)
+				case len(report.Exported) == 0 && custChanged:
 					msg = fmt.Sprintf("agysync: push customizations from %s", e.Cfg.MachineName)
-				} else {
+				default:
 					msg = fmt.Sprintf("agysync: push %d conv(s) from %s", len(report.Exported), e.Cfg.MachineName)
 				}
 			}

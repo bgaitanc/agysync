@@ -231,3 +231,71 @@ func TestAdditiveMergeSummariesAndFTS(t *testing.T) {
 		t.Fatalf("ReadFTSRows offsets mismatch: %+v", ftsRead[1])
 	}
 }
+
+func TestDeleteSummariesRemovesTargetAndPreservesOthers(t *testing.T) {
+	tmp := t.TempDir()
+	missingDB := filepath.Join(tmp, "missing.db")
+	if err := DeleteSummaries(missingDB, []string{"conv-a"}); err != nil {
+		t.Fatalf("DeleteSummaries on missing DB should be no-op, got: %v", err)
+	}
+
+	dbPath := filepath.Join(tmp, "conversation_summaries.db")
+	items := []MergeItem{
+		{
+			Summary: &SummaryRecord{
+				ConversationID:    "conv-keep",
+				Title:             "Keep Chat",
+				StepCount:         3,
+				LastModifiedTime:  "2026-12-08 10:00:00+00:00",
+				LastUserInputTime: "2026-12-08 09:55:00+00:00",
+				ParentID:          "parent-0",
+			},
+			FTSRows: []FTSRow{
+				{ConversationID: "conv-keep", ChunkIndex: -1, Title: "Keep Chat"},
+				{ConversationID: "conv-keep", ChunkIndex: 0, UserBody: "keepquery"},
+			},
+		},
+		{
+			Summary: &SummaryRecord{
+				ConversationID:    "conv-drop",
+				Title:             "Drop Chat",
+				StepCount:         5,
+				LastModifiedTime:  "2026-12-08 11:00:00+00:00",
+				LastUserInputTime: "2026-12-08 10:55:00+00:00",
+				ParentID:          "conv-keep",
+			},
+			FTSRows: []FTSRow{
+				{ConversationID: "conv-drop", ChunkIndex: -1, Title: "Drop Chat"},
+				{ConversationID: "conv-drop", ChunkIndex: 0, UserBody: "dropquery"},
+			},
+		},
+	}
+	if err := MergeSummaries(dbPath, items); err != nil {
+		t.Fatalf("MergeSummaries failed: %v", err)
+	}
+
+	if err := DeleteSummaries(dbPath, []string{"conv-drop"}); err != nil {
+		t.Fatalf("DeleteSummaries failed: %v", err)
+	}
+
+	got, err := ReadAllSummaries(dbPath)
+	if err != nil {
+		t.Fatalf("ReadAllSummaries failed: %v", err)
+	}
+	if len(got) != 1 || got["conv-keep"] == nil || got["conv-drop"] != nil {
+		t.Fatalf("unexpected summaries after delete: %+v", got)
+	}
+
+	dropFTS, err := ReadFTSRows(dbPath, "conv-drop")
+	if err != nil {
+		t.Fatalf("ReadFTSRows(conv-drop) failed: %v", err)
+	}
+	if len(dropFTS) != 0 {
+		t.Fatalf("expected 0 FTS rows for deleted conv, got %d", len(dropFTS))
+	}
+
+	keepFTS, err := ReadFTSRows(dbPath, "conv-keep")
+	if err != nil || len(keepFTS) != 2 {
+		t.Fatalf("expected 2 FTS rows for kept conv, got len=%d err=%v", len(keepFTS), err)
+	}
+}

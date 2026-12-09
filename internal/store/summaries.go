@@ -35,6 +35,7 @@ type SummaryRecord struct {
 	RawSummaryBase64       string   `json:"raw_summary_base64,omitempty"`
 	GroupID                string   `json:"group_id"`
 	ParentID               string   `json:"parent_id,omitempty"`
+	AnnotationUpdatedAt    string   `json:"annotation_updated_at,omitempty"`
 }
 
 // FTSRow represents a single row in Antigravity's conversations_fts FTS5 virtual table.
@@ -545,6 +546,96 @@ func MergeSummaries(dbPath string, incoming []MergeItem) error {
 
 	if _, err := db.Exec("COMMIT"); err != nil {
 		return fmt.Errorf("commit summaries merge on %q: %w", dbPath, err)
+	}
+	committed = true
+	if err := db.Close(); err != nil {
+		return err
+	}
+	return CheckIntegrity(dbPath)
+}
+
+// DeleteSummaries atomically removes conversationIDs from conversation_summaries,
+// conversation_parents, and conversations_fts inside a single BEGIN IMMEDIATE transaction.
+func DeleteSummaries(dbPath string, conversationIDs []string) error {
+	if len(conversationIDs) == 0 {
+		return nil
+	}
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+		return nil
+	}
+
+	db, err := openSQLite(dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	tableExists := func(name string) (bool, error) {
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", name).Scan(&count); err != nil {
+			return false, err
+		}
+		return count > 0, nil
+	}
+
+	hasSummaries, err := tableExists("conversation_summaries")
+	if err != nil {
+		return fmt.Errorf("check conversation_summaries in %q: %w", dbPath, err)
+	}
+	hasParents, err := tableExists("conversation_parents")
+	if err != nil {
+		return fmt.Errorf("check conversation_parents in %q: %w", dbPath, err)
+	}
+	hasFTS, err := tableExists("conversations_fts")
+	if err != nil {
+		return fmt.Errorf("check conversations_fts in %q: %w", dbPath, err)
+	}
+	if !hasSummaries && !hasParents && !hasFTS {
+		return nil
+	}
+
+	if _, err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("begin immediate on %q: %w", dbPath, err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = db.Exec("ROLLBACK")
+		}
+	}()
+
+	deleteForTable := func(table string) error {
+		stmt, err := db.Prepare(fmt.Sprintf("DELETE FROM %s WHERE conversation_id = ?", table))
+		if err != nil {
+			return fmt.Errorf("prepare delete on %s: %w", table, err)
+		}
+		defer stmt.Close()
+		for _, cid := range conversationIDs {
+			if _, err := stmt.Exec(cid); err != nil {
+				return fmt.Errorf("delete %s from %s: %w", cid, table, err)
+			}
+		}
+		return nil
+	}
+
+	if hasSummaries {
+		if err := deleteForTable("conversation_summaries"); err != nil {
+			return err
+		}
+	}
+	if hasParents {
+		if err := deleteForTable("conversation_parents"); err != nil {
+			return err
+		}
+	}
+	if hasFTS {
+		if err := deleteForTable("conversations_fts"); err != nil {
+			return err
+		}
+	}
+
+	if _, err := db.Exec("COMMIT"); err != nil {
+		return fmt.Errorf("commit summaries delete on %q: %w", dbPath, err)
 	}
 	committed = true
 	if err := db.Close(); err != nil {

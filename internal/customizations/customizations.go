@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bgaitanc/agysync/internal/i18n"
+	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
 const (
@@ -36,6 +37,9 @@ type Options struct {
 	IncludeMCPConfig       bool
 	MaxFileSizeBytes       int64
 	ForceOverwrite         bool
+	ForcePush              bool
+	Prune                  bool
+	Tombstones             *tombstones.Store
 	Translator             *i18n.Translator
 }
 
@@ -54,6 +58,7 @@ const (
 	ActionUpdate         ActionKind = "update"
 	ActionSkipLocalNewer ActionKind = "skip_local_newer"
 	ActionSkipUnchanged  ActionKind = "skip_unchanged"
+	ActionPrune          ActionKind = "prune"
 )
 
 // FileAction describes the planned or executed pull action for one customization file.
@@ -72,14 +77,16 @@ type PushResult struct {
 	MCPExported            bool
 	PluginsManifestUpdated bool
 	SkippedOversized       int
+	PrunedSkills           []string
+	PrunedFiles            []string
 }
 
-// ChangedCount returns the total number of exported/updated customization artifacts.
+// ChangedCount returns the total number of exported/updated/pruned customization artifacts.
 func (r *PushResult) ChangedCount() int {
 	if r == nil {
 		return 0
 	}
-	n := r.RulesExported + r.SkillFilesExported
+	n := r.RulesExported + r.SkillFilesExported + len(r.PrunedSkills) + len(r.PrunedFiles)
 	if r.MCPExported {
 		n++
 	}
@@ -89,25 +96,28 @@ func (r *PushResult) ChangedCount() int {
 	return n
 }
 
-// PullResult summarizes customization files imported or skipped during pull.
+// PullResult summarizes customization files imported, updated, pruned, or skipped during pull.
 type PullResult struct {
 	Actions       []FileAction
 	ImportedCount int
 	UpdatedCount  int
+	PrunedCount   int
 	SkippedCount  int
 	CreatedPaths  []string
 }
 
 // StatusResult summarizes local vs repository customization state (read-only).
 type StatusResult struct {
-	LocalRules       []string
-	RepoRules        []string
-	LocalSkills      []string
-	RepoSkills       []string
-	PendingPushFiles int
-	PendingPullFiles int
-	MCPEnabled       bool
-	PluginsCount     int
+	LocalRules         []string
+	RepoRules          []string
+	LocalSkills        []string
+	RepoSkills         []string
+	PendingPushFiles   int
+	PendingPullFiles   int
+	PendingPruneSkills int
+	PendingPruneFiles  int
+	MCPEnabled         bool
+	PluginsCount       int
 }
 
 // FileMeta records content hash and modification timestamp across Git clones.
@@ -140,10 +150,11 @@ type PluginsManifest struct {
 }
 
 // Push exports enabled local rules, skills, optional mcp_config.json, and plugins-installed.json
-// to <RepoDir>/customizations/ without deleting skills belonging to other machines.
+// to <RepoDir>/customizations/ without deleting skills belonging to other machines unless Prune is set.
 func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 	res := &PushResult{}
 	custDir := filepath.Join(opts.RepoDir, customizationsDirName)
+	now := time.Now().UTC()
 
 	metaPath := filepath.Join(custDir, metadataFileName)
 	meta, origMetaBytes := loadMetadata(metaPath)
@@ -151,11 +162,26 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 	if opts.IncludeRules && opts.GeminiDir != "" {
 		for _, name := range globalRuleFiles {
 			src := filepath.Join(opts.GeminiDir, name)
-			if !fileExists(src) {
-				continue
-			}
 			relKey := "rules/" + name
 			dst := filepath.Join(custDir, "rules", name)
+			if !fileExists(src) {
+				if opts.Prune && fileExists(dst) {
+					res.PrunedFiles = append(res.PrunedFiles, relKey)
+					if !dryRun {
+						if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+							return nil, err
+						}
+						delete(meta.Files, relKey)
+						if opts.Tombstones != nil {
+							opts.Tombstones.Customizations[relKey] = tombstones.FileEntry{
+								DeletedAt: now,
+								Machine:   opts.MachineName,
+							}
+						}
+					}
+				}
+				continue
+			}
 			changed, oversized, err := syncFileToRepo(src, dst, relKey, opts, &meta, dryRun, errOut)
 			if err != nil {
 				return nil, err
@@ -172,10 +198,11 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 
 	if opts.IncludeSkills && opts.ConfigDir != "" {
 		skillsJSON := filepath.Join(opts.ConfigDir, "skills.json")
+		repoSkillsJSON := filepath.Join(custDir, "skills", "skills.json")
 		if fileExists(skillsJSON) {
 			changed, oversized, err := syncFileToRepo(
 				skillsJSON,
-				filepath.Join(custDir, "skills", "skills.json"),
+				repoSkillsJSON,
 				"skills/skills.json",
 				opts, &meta, dryRun, errOut,
 			)
@@ -187,17 +214,47 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 			} else if changed {
 				res.SkillFilesExported++
 			}
+		} else if opts.Prune && fileExists(repoSkillsJSON) {
+			relKey := "skills/skills.json"
+			res.PrunedFiles = append(res.PrunedFiles, relKey)
+			if !dryRun {
+				if err := os.Remove(repoSkillsJSON); err != nil && !os.IsNotExist(err) {
+					return nil, err
+				}
+				delete(meta.Files, relKey)
+				if opts.Tombstones != nil {
+					opts.Tombstones.Customizations[relKey] = tombstones.FileEntry{
+						DeletedAt: now,
+						Machine:   opts.MachineName,
+					}
+				}
+			}
 		}
 
 		localSkillsDir := filepath.Join(opts.ConfigDir, "skills")
+		localSkillSet := map[string]struct{}{}
 		if entries, err := os.ReadDir(localSkillsDir); err == nil {
 			for _, ent := range entries {
 				if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || shouldSkipSkillEntry(ent.Name(), true) {
 					continue
 				}
 				skillName := ent.Name()
+				localSkillSet[skillName] = struct{}{}
 				srcSkill := filepath.Join(localSkillsDir, skillName)
 				dstSkill := filepath.Join(custDir, "skills", skillName)
+
+				// Zombie protection for entire tombstoned skill folder.
+				if opts.Tombstones != nil {
+					if tomb, ok := opts.Tombstones.Skills[skillName]; ok {
+						newest := newestDirMTime(srcSkill)
+						if !opts.ForcePush && !tomb.DeletedAt.IsZero() && !newest.After(tomb.DeletedAt) {
+							continue
+						}
+						if !dryRun {
+							delete(opts.Tombstones.Skills, skillName)
+						}
+					}
+				}
 
 				keep := map[string]struct{}{}
 				walkErr := filepath.WalkDir(srcSkill, func(p string, d os.DirEntry, wErr error) error {
@@ -239,8 +296,57 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 					return nil, fmt.Errorf("walk skill %q: %w", skillName, walkErr)
 				}
 
-				if !dryRun && dirExists(dstSkill) {
-					pruneStaleSkillFiles(dstSkill, skillName, keep, &meta)
+				if dirExists(dstSkill) {
+					staleKeys := pruneStaleSkillFiles(dstSkill, skillName, keep, &meta, dryRun)
+					if opts.Prune {
+						for _, rk := range staleKeys {
+							res.PrunedFiles = append(res.PrunedFiles, rk)
+							if !dryRun && opts.Tombstones != nil {
+								opts.Tombstones.Customizations[rk] = tombstones.FileEntry{
+									DeletedAt: now,
+									Machine:   opts.MachineName,
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if opts.Prune {
+			repoSkillsDir := filepath.Join(custDir, "skills")
+			if repoEntries, err := os.ReadDir(repoSkillsDir); err == nil {
+				for _, ent := range repoEntries {
+					if !ent.IsDir() || shouldSkipSkillEntry(ent.Name(), true) {
+						continue
+					}
+					skillName := ent.Name()
+					if _, exists := localSkillSet[skillName]; exists {
+						continue
+					}
+					res.PrunedSkills = append(res.PrunedSkills, skillName)
+					if !dryRun {
+						if err := os.RemoveAll(filepath.Join(repoSkillsDir, skillName)); err != nil {
+							return nil, err
+						}
+						prefix := "skills/" + skillName + "/"
+						for k := range meta.Files {
+							if strings.HasPrefix(k, prefix) {
+								delete(meta.Files, k)
+							}
+						}
+						if opts.Tombstones != nil {
+							for k := range opts.Tombstones.Customizations {
+								if strings.HasPrefix(k, prefix) {
+									delete(opts.Tombstones.Customizations, k)
+								}
+							}
+							opts.Tombstones.Skills[skillName] = tombstones.SkillEntry{
+								DeletedAt: now,
+								Machine:   opts.MachineName,
+							}
+						}
+					}
 				}
 			}
 		}
@@ -248,10 +354,11 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 
 	if opts.IncludeMCPConfig && opts.ConfigDir != "" {
 		mcpSrc := filepath.Join(opts.ConfigDir, "mcp_config.json")
+		mcpDst := filepath.Join(custDir, "mcp_config.json")
 		if fileExists(mcpSrc) {
 			changed, oversized, err := syncFileToRepo(
 				mcpSrc,
-				filepath.Join(custDir, "mcp_config.json"),
+				mcpDst,
 				"mcp_config.json",
 				opts, &meta, dryRun, errOut,
 			)
@@ -263,8 +370,25 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 			} else if changed {
 				res.MCPExported = true
 			}
+		} else if opts.Prune && fileExists(mcpDst) {
+			res.PrunedFiles = append(res.PrunedFiles, "mcp_config.json")
+			if !dryRun {
+				if err := os.Remove(mcpDst); err != nil && !os.IsNotExist(err) {
+					return nil, err
+				}
+				delete(meta.Files, "mcp_config.json")
+				if opts.Tombstones != nil {
+					opts.Tombstones.Customizations["mcp_config.json"] = tombstones.FileEntry{
+						DeletedAt: now,
+						Machine:   opts.MachineName,
+					}
+				}
+			}
 		}
 	}
+
+	sort.Strings(res.PrunedSkills)
+	sort.Strings(res.PrunedFiles)
 
 	if opts.IncludePluginsManifest && opts.ConfigDir != "" {
 		updated, err := updatePluginsManifest(opts.ConfigDir, filepath.Join(custDir, pluginsFileName), opts.MachineName, dryRun)
@@ -290,76 +414,176 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 }
 
 // Pull additively imports rules, skills, and (if enabled) mcp_config.json from <RepoDir>/customizations/
-// into local directories, preserving newer local files unless ForceOverwrite is true.
+// into local directories, preserving newer local files unless ForceOverwrite is true, and optionally
+// pruning tombstoned skills/files when opts.Prune is true.
 func Pull(opts Options, dryRun bool) (*PullResult, error) {
 	res := &PullResult{}
 	custDir := filepath.Join(opts.RepoDir, customizationsDirName)
-	if !dirExists(custDir) {
-		return res, nil
-	}
 
-	meta, _ := loadMetadata(filepath.Join(custDir, metadataFileName))
-	candidates := collectPullCandidates(custDir, opts)
-	trackedNewDirs := map[string]bool{}
+	if dirExists(custDir) {
+		meta, _ := loadMetadata(filepath.Join(custDir, metadataFileName))
+		candidates := collectPullCandidates(custDir, opts)
+		trackedNewDirs := map[string]bool{}
 
-	for _, cand := range candidates {
-		repoData, repoSum, repoMTime, err := readFileDigestAndTime(cand.repoPath)
-		if err != nil {
-			return nil, err
-		}
-		remoteTime := repoMTime
-		if m, ok := meta.Files[cand.relKey]; ok && !m.UpdatedAt.IsZero() {
-			remoteTime = m.UpdatedAt
-		}
+		for _, cand := range candidates {
+			repoData, repoSum, repoMTime, err := readFileDigestAndTime(cand.repoPath)
+			if err != nil {
+				return nil, err
+			}
+			remoteTime := repoMTime
+			if m, ok := meta.Files[cand.relKey]; ok && !m.UpdatedAt.IsZero() {
+				remoteTime = m.UpdatedAt
+			}
 
-		action, reason := classifyLocalFile(cand.localPath, repoSum, remoteTime, opts.ForceOverwrite, opts.tr())
-		res.Actions = append(res.Actions, FileAction{
-			Category:  cand.category,
-			RelPath:   cand.relKey,
-			LocalPath: cand.localPath,
-			Action:    action,
-			Reason:    reason,
-		})
+			action, reason := classifyLocalFile(cand.localPath, repoSum, remoteTime, opts.ForceOverwrite, opts.tr())
+			res.Actions = append(res.Actions, FileAction{
+				Category:  cand.category,
+				RelPath:   cand.relKey,
+				LocalPath: cand.localPath,
+				Action:    action,
+				Reason:    reason,
+			})
 
-		switch action {
-		case ActionImport:
-			res.ImportedCount++
-		case ActionUpdate:
-			res.UpdatedCount++
-		default:
-			res.SkippedCount++
-			continue
-		}
+			switch action {
+			case ActionImport:
+				res.ImportedCount++
+			case ActionUpdate:
+				res.UpdatedCount++
+			default:
+				res.SkippedCount++
+				continue
+			}
 
-		if dryRun {
-			continue
-		}
+			if dryRun {
+				continue
+			}
 
-		// Record created path for restore-backup before writing.
-		if action == ActionImport {
-			if cand.skillRootDir != "" {
-				if existed, tracked := trackedNewDirs[cand.skillRootDir]; !tracked {
-					dirExisted := dirExists(cand.skillRootDir)
-					trackedNewDirs[cand.skillRootDir] = dirExisted
-					if !dirExisted {
-						res.CreatedPaths = append(res.CreatedPaths, cand.skillRootDir)
+			// Record created path for restore-backup before writing.
+			if action == ActionImport {
+				if cand.skillRootDir != "" {
+					if _, tracked := trackedNewDirs[cand.skillRootDir]; !tracked {
+						dirExisted := dirExists(cand.skillRootDir)
+						trackedNewDirs[cand.skillRootDir] = dirExisted
+						if !dirExisted {
+							res.CreatedPaths = append(res.CreatedPaths, cand.skillRootDir)
+						}
+					}
+					if trackedNewDirs[cand.skillRootDir] {
+						res.CreatedPaths = append(res.CreatedPaths, cand.localPath)
 					}
 				} else {
-					_ = existed
-				}
-				if trackedNewDirs[cand.skillRootDir] {
 					res.CreatedPaths = append(res.CreatedPaths, cand.localPath)
 				}
-			} else {
-				res.CreatedPaths = append(res.CreatedPaths, cand.localPath)
+			}
+
+			if err := atomicWriteBytes(cand.localPath, repoData, 0o644); err != nil {
+				return nil, fmt.Errorf("write customization %q: %w", cand.localPath, err)
+			}
+			if !remoteTime.IsZero() {
+				_ = os.Chtimes(cand.localPath, remoteTime, remoteTime)
+			}
+		}
+	}
+
+	if opts.Prune && opts.Tombstones != nil {
+		prunedSkills := map[string]bool{}
+
+		if opts.IncludeSkills && opts.ConfigDir != "" && len(opts.Tombstones.Skills) > 0 {
+			skillNames := make([]string, 0, len(opts.Tombstones.Skills))
+			for name := range opts.Tombstones.Skills {
+				skillNames = append(skillNames, name)
+			}
+			sort.Strings(skillNames)
+
+			for _, skillName := range skillNames {
+				if !tombstones.IsSafeSingleSegment(skillName) {
+					continue
+				}
+				tomb := opts.Tombstones.Skills[skillName]
+				localSkill := filepath.Join(opts.ConfigDir, "skills", skillName)
+				if !dirExists(localSkill) {
+					continue
+				}
+				newest := newestDirMTime(localSkill)
+				if !opts.ForceOverwrite && !tomb.DeletedAt.IsZero() && newest.After(tomb.DeletedAt) {
+					res.Actions = append(res.Actions, FileAction{
+						Category:  "skill",
+						RelPath:   "skills/" + skillName,
+						LocalPath: localSkill,
+						Action:    ActionSkipLocalNewer,
+						Reason:    opts.tr().T(i18n.KeyCustReasonLocalNewer),
+					})
+					res.SkippedCount++
+					continue
+				}
+
+				res.Actions = append(res.Actions, FileAction{
+					Category:  "skill",
+					RelPath:   "skills/" + skillName,
+					LocalPath: localSkill,
+					Action:    ActionPrune,
+					Reason:    opts.tr().T(i18n.KeyCustReasonPruned),
+				})
+				res.PrunedCount++
+				prunedSkills[skillName] = true
+				if !dryRun {
+					if err := os.RemoveAll(localSkill); err != nil {
+						return nil, fmt.Errorf("remove pruned skill %q: %w", localSkill, err)
+					}
+				}
 			}
 		}
 
-		if err := atomicWriteBytes(cand.localPath, repoData, 0o644); err != nil {
-			return nil, fmt.Errorf("write customization %q: %w", cand.localPath, err)
-		}
-		if !remoteTime.IsZero() {
-			_ = os.Chtimes(cand.localPath, remoteTime, remoteTime)
+		if len(opts.Tombstones.Customizations) > 0 {
+			relKeys := make([]string, 0, len(opts.Tombstones.Customizations))
+			for rk := range opts.Tombstones.Customizations {
+				relKeys = append(relKeys, rk)
+			}
+			sort.Strings(relKeys)
+
+			for _, relKey := range relKeys {
+				category, localPath, skillName, skillRootDir, enabled := resolveTombstoneFile(relKey, opts)
+				if !enabled {
+					continue
+				}
+				if skillName != "" && prunedSkills[skillName] {
+					continue
+				}
+				if !fileExists(localPath) {
+					continue
+				}
+				tomb := opts.Tombstones.Customizations[relKey]
+				if st, err := os.Stat(localPath); err == nil {
+					if !opts.ForceOverwrite && !tomb.DeletedAt.IsZero() && st.ModTime().UTC().After(tomb.DeletedAt) {
+						res.Actions = append(res.Actions, FileAction{
+							Category:  category,
+							RelPath:   relKey,
+							LocalPath: localPath,
+							Action:    ActionSkipLocalNewer,
+							Reason:    opts.tr().T(i18n.KeyCustReasonLocalNewer),
+						})
+						res.SkippedCount++
+						continue
+					}
+				}
+
+				res.Actions = append(res.Actions, FileAction{
+					Category:  category,
+					RelPath:   relKey,
+					LocalPath: localPath,
+					Action:    ActionPrune,
+					Reason:    opts.tr().T(i18n.KeyCustReasonPruned),
+				})
+				res.PrunedCount++
+				if !dryRun {
+					if err := os.Remove(localPath); err != nil && !os.IsNotExist(err) {
+						return nil, fmt.Errorf("remove pruned customization %q: %w", localPath, err)
+					}
+					if skillRootDir != "" {
+						cleanupEmptySkillParents(filepath.Dir(localPath), skillRootDir)
+					}
+				}
+			}
 		}
 	}
 
@@ -391,11 +615,33 @@ func Status(opts Options) (*StatusResult, error) {
 		}
 	}
 
-	if pushRep, err := Push(opts, true, nil); err == nil {
+	pushOpts := opts
+	pushOpts.Prune = false
+	if pushRep, err := Push(pushOpts, true, nil); err == nil {
 		st.PendingPushFiles = pushRep.ChangedCount()
 	}
-	if pullRep, err := Pull(opts, true); err == nil {
+
+	pullOpts := opts
+	pullOpts.Prune = false
+	if pullRep, err := Pull(pullOpts, true); err == nil {
 		st.PendingPullFiles = pullRep.ImportedCount + pullRep.UpdatedCount
+	}
+
+	if opts.Tombstones != nil {
+		pruneOpts := opts
+		pruneOpts.Prune = true
+		if pruneRep, err := Pull(pruneOpts, true); err == nil {
+			for _, act := range pruneRep.Actions {
+				if act.Action != ActionPrune {
+					continue
+				}
+				if act.Category == "skill" && strings.Count(act.RelPath, "/") == 1 && act.RelPath != "skills/skills.json" {
+					st.PendingPruneSkills++
+				} else {
+					st.PendingPruneFiles++
+				}
+			}
+		}
 	}
 	return st, nil
 }
@@ -493,6 +739,18 @@ func syncFileToRepo(src, dst, relKey string, opts Options, meta *MetadataStore, 
 	if err != nil {
 		return false, false, err
 	}
+
+	if opts.Tombstones != nil {
+		if tomb, ok := opts.Tombstones.Customizations[relKey]; ok {
+			if !opts.ForcePush && !tomb.DeletedAt.IsZero() && !info.ModTime().UTC().After(tomb.DeletedAt) {
+				return false, false, nil
+			}
+			if !dryRun {
+				delete(opts.Tombstones.Customizations, relKey)
+			}
+		}
+	}
+
 	if opts.MaxFileSizeBytes > 0 && info.Size() > opts.MaxFileSizeBytes {
 		if errOut != nil {
 			fmt.Fprintln(errOut, opts.tr().T(i18n.KeyCustSkippedOversized, float64(info.Size())/(1024*1024), src))
@@ -523,7 +781,8 @@ func syncFileToRepo(src, dst, relKey string, opts Options, meta *MetadataStore, 
 	return true, false, nil
 }
 
-func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, meta *MetadataStore) {
+func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, meta *MetadataStore, dryRun bool) []string {
+	var staleKeys []string
 	var dirs []string
 	_ = filepath.WalkDir(dstSkill, func(p string, d os.DirEntry, err error) error {
 		if err != nil || p == dstSkill {
@@ -539,14 +798,101 @@ func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, 
 		}
 		relSlash := filepath.ToSlash(rel)
 		if _, ok := keep[relSlash]; !ok {
-			if os.Remove(p) == nil {
-				delete(meta.Files, "skills/"+skillName+"/"+relSlash)
+			relKey := "skills/" + skillName + "/" + relSlash
+			staleKeys = append(staleKeys, relKey)
+			if !dryRun {
+				if os.Remove(p) == nil {
+					delete(meta.Files, relKey)
+				}
 			}
 		}
 		return nil
 	})
-	for i := len(dirs) - 1; i >= 0; i-- {
-		_ = os.Remove(dirs[i])
+	if !dryRun {
+		for i := len(dirs) - 1; i >= 0; i-- {
+			_ = os.Remove(dirs[i])
+		}
+	}
+	sort.Strings(staleKeys)
+	return staleKeys
+}
+
+func newestDirMTime(dir string) time.Time {
+	var newest time.Time
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || p == dir {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if shouldSkipSkillEntry(d.Name(), d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if info, sErr := d.Info(); sErr == nil {
+			mt := info.ModTime().UTC()
+			if mt.After(newest) {
+				newest = mt
+			}
+		}
+		return nil
+	})
+	if newest.IsZero() {
+		if st, err := os.Stat(dir); err == nil {
+			newest = st.ModTime().UTC()
+		}
+	}
+	return newest
+}
+
+func resolveTombstoneFile(relKey string, opts Options) (category, localPath, skillName, skillRootDir string, enabled bool) {
+	if !tombstones.IsSafeRelSlashPath(relKey) {
+		return "", "", "", "", false
+	}
+	if strings.HasPrefix(relKey, "rules/") {
+		name := strings.TrimPrefix(relKey, "rules/")
+		for _, allowed := range globalRuleFiles {
+			if name == allowed {
+				return "rule", filepath.Join(opts.GeminiDir, name), "", "", opts.IncludeRules && opts.GeminiDir != ""
+			}
+		}
+		return "", "", "", "", false
+	}
+	if relKey == "skills/skills.json" {
+		return "skill", filepath.Join(opts.ConfigDir, "skills.json"), "", "", opts.IncludeSkills && opts.ConfigDir != ""
+	}
+	if strings.HasPrefix(relKey, "skills/") {
+		rest := strings.TrimPrefix(relKey, "skills/")
+		sname, sub, ok := strings.Cut(rest, "/")
+		if !ok || !tombstones.IsSafeSingleSegment(sname) || !tombstones.IsSafeRelSlashPath(sub) || shouldSkipSkillEntry(sname, true) {
+			return "", "", "", "", false
+		}
+		root := filepath.Join(opts.ConfigDir, "skills", sname)
+		return "skill", filepath.Join(root, filepath.FromSlash(sub)), sname, root, opts.IncludeSkills && opts.ConfigDir != ""
+	}
+	if relKey == "mcp_config.json" {
+		return "mcp", filepath.Join(opts.ConfigDir, "mcp_config.json"), "", "", opts.IncludeMCPConfig && opts.ConfigDir != ""
+	}
+	return "", "", "", "", false
+}
+
+func cleanupEmptySkillParents(dir, stopAt string) {
+	stopClean := filepath.Clean(stopAt)
+	for {
+		cur := filepath.Clean(dir)
+		if cur == stopClean || !strings.HasPrefix(cur, stopClean+string(filepath.Separator)) {
+			break
+		}
+		if err := os.Remove(cur); err != nil {
+			break
+		}
+		dir = filepath.Dir(cur)
 	}
 }
 

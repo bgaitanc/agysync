@@ -610,6 +610,10 @@ func cmdStatus(cfgOverride string, args []string, out, errOut io.Writer, tr *i18
 			fmt.Fprintln(out, tr.T(i18n.KeyStatusCustPending, c.PendingPushFiles, c.PendingPullFiles))
 		}
 	}
+	if rep.PendingPruneConvs > 0 || rep.PendingPruneProjects > 0 || rep.PendingPruneSkills > 0 || rep.PendingPruneFiles > 0 {
+		fmt.Fprintln(out, tr.T(i18n.KeyStatusPendingPrunes,
+			rep.PendingPruneConvs, rep.PendingPruneProjects, rep.PendingPruneSkills, rep.PendingPruneFiles))
+	}
 
 	printBriefList(out, tr.T(i18n.KeyStatusOnlyLocal), rep.OnlyLocal, tr)
 	printBriefList(out, tr.T(i18n.KeyStatusOnlyRepo), rep.OnlyRepo, tr)
@@ -633,6 +637,7 @@ func cmdPush(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 	noGitPush := fs.Bool("no-git-push", false, tr.T(i18n.KeyPushFlagNoGitPush))
 	includeThinking := fs.Bool("include-thinking", false, tr.T(i18n.KeyPushFlagIncThinking))
 	force := fs.Bool("force", false, tr.T(i18n.KeyPushFlagForce))
+	prune := fs.Bool("prune", false, tr.T(i18n.KeyPushFlagPrune))
 	msg := fs.String("message", "", tr.T(i18n.KeyPushFlagMessage))
 	if done, code := parseFlags(fs, args); done {
 		return code
@@ -655,6 +660,7 @@ func cmdPush(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 		NoGitPush:       *noGitPush,
 		IncludeThinking: *includeThinking,
 		Force:           *force,
+		Prune:           *prune,
 		CommitMessage:   *msg,
 	})
 	if err != nil {
@@ -673,6 +679,29 @@ func cmdPush(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 	if c := rep.Customizations; c != nil {
 		fmt.Fprintln(out, tr.T(i18n.KeyPushCustomizations,
 			prefix, c.RulesExported, c.SkillFilesExported, c.PluginsManifestUpdated, c.MCPExported))
+	}
+	if rep.PrunedTotal() > 0 {
+		prunedSkills, prunedFiles := 0, 0
+		if c := rep.Customizations; c != nil {
+			prunedSkills = len(c.PrunedSkills)
+			prunedFiles = len(c.PrunedFiles)
+		}
+		fmt.Fprintln(out, tr.T(i18n.KeyPushPruned,
+			prefix, len(rep.PrunedConversations), len(rep.PrunedProjects), prunedSkills, prunedFiles))
+		for _, id := range rep.PrunedConversations {
+			fmt.Fprintf(out, "  - [conv] %s\n", id)
+		}
+		for _, id := range rep.PrunedProjects {
+			fmt.Fprintf(out, "  - [project] %s\n", id)
+		}
+		if c := rep.Customizations; c != nil {
+			for _, s := range c.PrunedSkills {
+				fmt.Fprintf(out, "  - [skill] %s\n", s)
+			}
+			for _, f := range c.PrunedFiles {
+				fmt.Fprintf(out, "  - [file] %s\n", f)
+			}
+		}
 	}
 	if !*dryRun {
 		fmt.Fprintln(out, tr.T(i18n.KeyPushGitStatus, rep.Committed, rep.Pushed))
@@ -694,6 +723,7 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 	noBackup := fs.Bool("no-backup", false, tr.T(i18n.KeyPullFlagNoBackup))
 	forceOverwrite := fs.Bool("force-overwrite", false, tr.T(i18n.KeyPullFlagForceOver))
 	refreshHubCache := fs.Bool("refresh-hub-cache", false, tr.T(i18n.KeyPullFlagRefreshHub))
+	prune := fs.Bool("prune", false, tr.T(i18n.KeyPullFlagPrune))
 	if done, code := parseFlags(fs, args); done {
 		return code
 	}
@@ -715,6 +745,7 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 		NoBackup:        *noBackup,
 		ForceOverwrite:  *forceOverwrite,
 		RefreshHubCache: *refreshHubCache,
+		Prune:           *prune,
 	})
 	if err != nil {
 		fmt.Fprintln(errOut, tr.T(i18n.KeyPullErr, err))
@@ -730,6 +761,22 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 	}
 	fmt.Fprintln(out, tr.T(i18n.KeyPullSummary, prefix, rep.ImportedCount, rep.UpdatedCount, rep.SkippedCount))
 
+	custPruned := 0
+	if rep.Customizations != nil {
+		custPruned = rep.Customizations.PrunedCount
+	}
+	projPruned := 0
+	if rep.ProjectPlan != nil {
+		for _, p := range rep.ProjectPlan.PrunedProjects {
+			if !p.SkippedLocalNewer {
+				projPruned++
+			}
+		}
+	}
+	if rep.PrunedCount > 0 || projPruned > 0 || custPruned > 0 {
+		fmt.Fprintln(out, tr.T(i18n.KeyPullPruned, prefix, rep.PrunedCount, projPruned, custPruned))
+	}
+
 	if rep.ProjectPlan != nil {
 		if len(rep.ProjectPlan.NewProjects) > 0 {
 			fmt.Fprintln(out, tr.T(i18n.KeyPullNewProjects, prefix, len(rep.ProjectPlan.NewProjects)))
@@ -741,6 +788,24 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 			fmt.Fprintln(out, tr.T(i18n.KeyPullDedupProjects, prefix, len(rep.ProjectPlan.Deduplicated)))
 			for _, d := range rep.ProjectPlan.Deduplicated {
 				fmt.Fprintf(out, "  ~ %s: %s -> %s\n", d.Name, d.RemoteID, d.LocalID)
+			}
+		}
+		if len(rep.ProjectPlan.RenamedProjects) > 0 {
+			fmt.Fprintln(out, tr.T(i18n.KeyPullRenamedProjects, prefix, len(rep.ProjectPlan.RenamedProjects)))
+			for _, r := range rep.ProjectPlan.RenamedProjects {
+				fmt.Fprintf(out, "  ~ %s -> %s (%s)\n", r.OldName, r.NewName, r.ID)
+			}
+		}
+		if len(rep.ProjectPlan.PrunedProjects) > 0 {
+			if projPruned > 0 {
+				fmt.Fprintln(out, tr.T(i18n.KeyPullPrunedProjects, prefix, projPruned))
+			}
+			for _, p := range rep.ProjectPlan.PrunedProjects {
+				if p.SkippedLocalNewer {
+					fmt.Fprintf(out, "  [skip_local_newer] %s (%s) — %s\n", p.Name, p.ID, tr.T(i18n.KeyProjReasonLocalNewer))
+				} else {
+					fmt.Fprintf(out, "  - %s (%s)\n", p.Name, p.ID)
+				}
 			}
 		}
 	}
@@ -756,8 +821,12 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 		fmt.Fprintf(out, "  [%s] %s — %s (%s)\n", act.Action, act.ConversationID, title, act.Reason)
 	}
 
-	if c := rep.Customizations; c != nil && (c.ImportedCount > 0 || c.UpdatedCount > 0 || len(c.Actions) > 0) {
-		fmt.Fprintln(out, tr.T(i18n.KeyPullCustomizations, prefix, c.ImportedCount, c.UpdatedCount, c.SkippedCount))
+	if c := rep.Customizations; c != nil && (c.ImportedCount > 0 || c.UpdatedCount > 0 || c.PrunedCount > 0 || len(c.Actions) > 0) {
+		if c.PrunedCount > 0 {
+			fmt.Fprintln(out, tr.T(i18n.KeyPullCustomizationsPruned, prefix, c.ImportedCount, c.UpdatedCount, c.PrunedCount, c.SkippedCount))
+		} else {
+			fmt.Fprintln(out, tr.T(i18n.KeyPullCustomizations, prefix, c.ImportedCount, c.UpdatedCount, c.SkippedCount))
+		}
 		for _, act := range c.Actions {
 			if act.Action == customizations.ActionSkipUnchanged {
 				continue

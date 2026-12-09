@@ -397,6 +397,53 @@ func cleanupOldExports(archiveRoot, shortID, keepPath string) {
 	})
 }
 
+// RemoveArchivedConversation removes any archived Markdown file matching *-<uuid8>.md
+// under archiveRoot and cleans up empty subdirectories without removing archiveRoot itself.
+func RemoveArchivedConversation(archiveRoot, conversationID string) (int, error) {
+	if _, err := os.Stat(archiveRoot); os.IsNotExist(err) {
+		return 0, nil
+	}
+	shortID := uuidShort(conversationID)
+	if shortID == "" {
+		return 0, nil
+	}
+	suffix := "-" + shortID + ".md"
+
+	var toRemove []string
+	var dirs []string
+	if err := filepath.WalkDir(archiveRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == archiveRoot {
+			return nil
+		}
+		if d.IsDir() {
+			dirs = append(dirs, path)
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), suffix) {
+			toRemove = append(toRemove, path)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+
+	removed := 0
+	for _, p := range toRemove {
+		if err := os.Remove(p); err == nil {
+			removed++
+		} else if !os.IsNotExist(err) {
+			return removed, err
+		}
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
+	}
+	return removed, nil
+}
+
 func atomicWriteFile(dst string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".agysync-md-*")
 	if err != nil {

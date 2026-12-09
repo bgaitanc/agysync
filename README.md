@@ -251,16 +251,18 @@ agysync pull
   - `--no-git-push`: create a local commit in `repo_path` without running `git push`.
   - `--include-thinking`: include `<details>` reasoning blocks in exported `.md` files.
   - `--force`: re-export even when timestamps and step counts have not changed.
+  - `--prune`: remove locally deleted conversations, archived `.md` files, projects, skills, global rules, and opt-in `mcp_config.json` from the sync repository and record tombstones in `deletions.json` (previewable with `--dry-run`; incompatible with `--only`).
   - `--message "..."`: custom Git commit message.
 
 - **`agysync pull`**
-  Additively imports new or newer conversations. **Fails immediately if Antigravity is running.** Creates an automatic `pre-sync` backup before writing.
+  Additively imports new or newer conversations (including title/annotation renames and existing project name updates while preserving local permissions and paths). **Fails immediately if Antigravity is running.** Creates an automatic `pre-sync` backup before writing.
   Flags:
   - `--only <uuid>`: import only one conversation.
-  - `--dry-run`: show exactly what would be imported or deduplicated without touching `~/.gemini/`.
+  - `--dry-run`: show exactly what would be imported, renamed, deduplicated, or pruned without touching `~/.gemini/`.
   - `--no-backup`: skip creating the automatic `pre-sync` backup.
   - `--force-overwrite`: overwrite even if the local version has a newer `last_modified_time`.
   - `--refresh-hub-cache`: remove `agyhub_summaries_proto.pb` (backed up first) so Antigravity rebuilds its UI cache from `conversation_summaries.db`.
+  - `--prune`: propagate deletions recorded in `deletions.json` to this machine without touching unpushed local items or newer local edits, with full `pre-sync` backup recovery via `restore-backup` (incompatible with `--only`).
 
 - **`agysync export-md`**
   Exports local conversations to Markdown files without needing a sync repository or Git.
@@ -285,6 +287,7 @@ agysync pull
 antigravity-sync-data/
 ├── .gitattributes
 ├── manifest.json
+├── deletions.json
 ├── archive/
 │   └── <project>/
 │       └── 2026-01-15-api-refactor-a1b2c3d4.md
@@ -298,6 +301,7 @@ antigravity-sync-data/
 │       └── <skill-name>/
 │           └── SKILL.md
 ├── projects/
+│   ├── metadata.json
 │   └── <project_id>.json
 └── conversations/
     └── <uuid>/
