@@ -49,6 +49,40 @@ func (r *RunningProcessInfo) FormatReason(tr *i18n.Translator) string {
 // RunningChecker checks whether Antigravity appears to be running against antigravityDir.
 type RunningChecker func(antigravityDir string) (*RunningProcessInfo, error)
 
+type pidStatus int
+
+const (
+	pidDead pidStatus = iota
+	pidAlive
+	pidAccessDenied
+)
+
+// pidReuseSlack allows minor clock or filesystem mtime jitter between process
+// launch and daemon/*.json creation while reliably rejecting recycled PIDs.
+const pidReuseSlack = 5 * time.Second
+
+// inspectPIDFunc is a package-level hook so unit tests can simulate OS PID states.
+var inspectPIDFunc = inspectPID
+
+// isRecycledPID reports whether a live process started significantly after the
+// daemon metadata file was written, indicating the OS recycled the recorded PID.
+func isRecycledPID(startTime, fileModTime time.Time) bool {
+	if startTime.IsZero() || fileModTime.IsZero() {
+		return false
+	}
+	return startTime.After(fileModTime.Add(pidReuseSlack))
+}
+
+func activePort(httpPort, httpsPort int) int {
+	if httpPort > 0 && isPortListening(httpPort) {
+		return httpPort
+	}
+	if httpsPort > 0 && isPortListening(httpsPort) {
+		return httpsPort
+	}
+	return 0
+}
+
 // CheckAntigravityRunning inspects <antigravityDir>/daemon/*.json for active PIDs or listening ports.
 func CheckAntigravityRunning(antigravityDir string) (*RunningProcessInfo, error) {
 	daemonDir := filepath.Join(antigravityDir, "daemon")
@@ -70,30 +104,63 @@ func CheckAntigravityRunning(antigravityDir string) (*RunningProcessInfo, error)
 			continue
 		}
 		var meta struct {
-			PID      int `json:"pid"`
-			HTTPPort int `json:"httpPort"`
+			PID       int `json:"pid"`
+			HTTPPort  int `json:"httpPort"`
+			HTTPSPort int `json:"httpsPort"`
 		}
 		if err := json.Unmarshal(data, &meta); err != nil {
 			continue
 		}
-		if meta.PID > 0 && isPIDAlive(meta.PID) {
-			return &RunningProcessInfo{
-				File:       fullPath,
-				FileName:   ent.Name(),
-				PID:        meta.PID,
-				HTTPPort:   meta.HTTPPort,
-				ReasonKind: ReasonActivePID,
-				Reason:     fmt.Sprintf("active process with PID %d (%s)", meta.PID, ent.Name()),
-			}, nil
+		var fileModTime time.Time
+		if fi, err := ent.Info(); err == nil {
+			fileModTime = fi.ModTime()
 		}
-		if meta.HTTPPort > 0 && isPortListening(meta.HTTPPort) {
+		if meta.PID > 0 {
+			switch inspectPIDFunc(meta.PID, fileModTime) {
+			case pidAlive:
+				return &RunningProcessInfo{
+					File:       fullPath,
+					FileName:   ent.Name(),
+					PID:        meta.PID,
+					HTTPPort:   meta.HTTPPort,
+					ReasonKind: ReasonActivePID,
+					Reason:     fmt.Sprintf("active process with PID %d (%s)", meta.PID, ent.Name()),
+				}, nil
+			case pidDead:
+				// The recorded PID has exited (or was recycled by a newer process), so this
+				// daemon file is stale; do not fall back to checking ephemeral local ports.
+				continue
+			case pidAccessDenied:
+				if meta.HTTPPort > 0 || meta.HTTPSPort > 0 {
+					if port := activePort(meta.HTTPPort, meta.HTTPSPort); port > 0 {
+						return &RunningProcessInfo{
+							File:       fullPath,
+							FileName:   ent.Name(),
+							PID:        meta.PID,
+							HTTPPort:   port,
+							ReasonKind: ReasonActivePort,
+							Reason:     fmt.Sprintf("active local port %d (%s)", port, ent.Name()),
+						}, nil
+					}
+					continue
+				}
+				return &RunningProcessInfo{
+					File:       fullPath,
+					FileName:   ent.Name(),
+					PID:        meta.PID,
+					HTTPPort:   meta.HTTPPort,
+					ReasonKind: ReasonActivePID,
+					Reason:     fmt.Sprintf("active process with PID %d (%s)", meta.PID, ent.Name()),
+				}, nil
+			}
+		} else if port := activePort(meta.HTTPPort, meta.HTTPSPort); port > 0 {
 			return &RunningProcessInfo{
 				File:       fullPath,
 				FileName:   ent.Name(),
 				PID:        meta.PID,
-				HTTPPort:   meta.HTTPPort,
+				HTTPPort:   port,
 				ReasonKind: ReasonActivePort,
-				Reason:     fmt.Sprintf("active local port %d (%s)", meta.HTTPPort, ent.Name()),
+				Reason:     fmt.Sprintf("active local port %d (%s)", port, ent.Name()),
 			}, nil
 		}
 	}

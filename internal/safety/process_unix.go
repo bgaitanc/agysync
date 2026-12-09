@@ -1,16 +1,23 @@
-//go:build unix
+//go:build unix && !linux && !darwin
 
 package safety
 
 import (
 	"errors"
 	"syscall"
+	"time"
 )
 
-func isPIDAlive(pid int) bool {
+func inspectPID(pid int, _ time.Time) pidStatus {
 	if pid <= 0 {
-		return false
+		return pidDead
 	}
 	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	if errors.Is(err, syscall.EPERM) {
+		return pidAccessDenied
+	}
+	if err != nil {
+		return pidDead
+	}
+	return pidAlive
 }
