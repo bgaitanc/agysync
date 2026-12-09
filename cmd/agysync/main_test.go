@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -20,6 +21,89 @@ func TestExtractGlobalFlagsBeforeAndAfterSubcommand(t *testing.T) {
 	cfg2, lang2, rest2, err := extractGlobalFlags([]string{"push", "--dry-run", "--config=/tmp/b.yaml", "--lang=es"})
 	if err != nil || cfg2 != "/tmp/b.yaml" || lang2 != "es" || len(rest2) != 2 || rest2[0] != "push" || rest2[1] != "--dry-run" {
 		t.Fatalf("after subcommand failed: cfg=%q lang=%q rest=%v err=%v", cfg2, lang2, rest2, err)
+	}
+}
+
+func TestResolveVersion(t *testing.T) {
+	cases := []struct {
+		name           string
+		ldflagsVersion string
+		info           *debug.BuildInfo
+		want           string
+	}{
+		{
+			name:           "ldflags overrides BuildInfo",
+			ldflagsVersion: "v1.2.3",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "v0.2.0"},
+			},
+			want: "v1.2.3",
+		},
+		{
+			name:           "go install module version",
+			ldflagsVersion: "dev",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "v0.2.0"},
+			},
+			want: "v0.2.0",
+		},
+		{
+			name:           "clean local VCS build",
+			ldflagsVersion: "dev",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "(devel)"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: "abcdef1234567890"},
+					{Key: "vcs.modified", Value: "false"},
+				},
+			},
+			want: "dev-abcdef1",
+		},
+		{
+			name:           "dirty local VCS build",
+			ldflagsVersion: "dev",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "(devel)"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: "abcdef1234567890"},
+					{Key: "vcs.modified", Value: "true"},
+				},
+			},
+			want: "dev-abcdef1-dirty",
+		},
+		{
+			name:           "short revision does not panic",
+			ldflagsVersion: "dev",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "(devel)"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: "abc"},
+				},
+			},
+			want: "dev-abc",
+		},
+		{
+			name:           "nil BuildInfo",
+			ldflagsVersion: "dev",
+			info:           nil,
+			want:           "dev",
+		},
+		{
+			name:           "devel without VCS info",
+			ldflagsVersion: "dev",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "(devel)"},
+			},
+			want: "dev",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveVersion(tc.ldflagsVersion, tc.info); got != tc.want {
+				t.Fatalf("resolveVersion(%q, %+v) = %q, want %q", tc.ldflagsVersion, tc.info, got, tc.want)
+			}
+		})
 	}
 }
 

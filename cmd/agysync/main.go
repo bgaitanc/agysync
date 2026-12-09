@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 
@@ -84,7 +85,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		printUsage(out, tr)
 		return 0
 	case "version", "--version", "-v":
-		fmt.Fprintf(out, "agysync %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		fmt.Fprintf(out, "agysync %s (%s/%s)\n", effectiveVersion(), runtime.GOOS, runtime.GOARCH)
 		return 0
 	case "init":
 		return cmdInit(cfgPathOverride, langFlag, subArgs, in, out, errOut, tr)
@@ -112,6 +113,41 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 
 func printUsage(w io.Writer, tr *i18n.Translator) {
 	fmt.Fprint(w, tr.T(i18n.KeyCLIUsage))
+}
+
+func effectiveVersion() string {
+	info, _ := debug.ReadBuildInfo()
+	return resolveVersion(version, info)
+}
+
+func resolveVersion(ldflagsVersion string, info *debug.BuildInfo) string {
+	if v := strings.TrimSpace(ldflagsVersion); v != "" && v != "dev" {
+		return v
+	}
+	if info != nil {
+		if v := strings.TrimSpace(info.Main.Version); v != "" && v != "(devel)" {
+			return v
+		}
+		var rev, modified string
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = strings.TrimSpace(s.Value)
+			case "vcs.modified":
+				modified = strings.TrimSpace(s.Value)
+			}
+		}
+		if rev != "" {
+			if len(rev) > 7 {
+				rev = rev[:7]
+			}
+			if modified == "true" {
+				return "dev-" + rev + "-dirty"
+			}
+			return "dev-" + rev
+		}
+	}
+	return "dev"
 }
 
 func newFlagSet(name string, headerKey i18n.Key, tr *i18n.Translator, errOut io.Writer) *flag.FlagSet {
