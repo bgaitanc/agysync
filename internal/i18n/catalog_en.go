@@ -14,6 +14,7 @@ Usage:
 
 Commands:
   init            Create local config.yaml by detecting Antigravity paths and projects
+  config          Inspect or update settings in config.yaml (list, get, set, unset)
   status          Show local vs. repository state (read-only)
   push            Export conversations, generate Markdown, and push changes to GitHub
   pull            Additively import conversations (requires Antigravity to be closed)
@@ -57,6 +58,45 @@ Run "agysync <command> --help" to see options for a specific command.
 	KeyInitPromptCloneRepo:    "Initialize/clone the data repository now? (Y/n)",
 	KeyInitWarnPrepareRepo:    "Warning while preparing repository: %v",
 	KeyInitRepoReady:          "Repository ready at: %s",
+
+	// config command
+	KeyConfigUsageHeader: `Usage: agysync config <action> [arguments]
+
+Inspect or modify settings in config.yaml.
+
+Actions:
+  list                  Show all effective settings in key=value format
+  get <key>             Print the current value of a setting
+  set <key> <value>     Update a setting (also accepts <key>=<value>)
+  unset <key>           Remove a roots.<name> entry or reset a setting to its default
+
+Supported keys:
+  machine_name, language (en|es|auto), gemini_dir, antigravity_dir, config_dir,
+  repo_path, remote_url, branch, backup_dir, roots.<name>,
+  sync.include_step_outputs, sync.include_thinking_in_md, sync.max_file_size_mb,
+  sync.keep_pre_sync_backups, sync.include_global_rules, sync.include_global_skills,
+  sync.include_plugins_manifest, sync.include_mcp_config
+
+Run "agysync config <action> --help" for action-specific details.`,
+	KeyConfigListUsageHeader:    "Usage: agysync config list\n\nList all effective configuration keys and values.",
+	KeyConfigGetUsageHeader:     "Usage: agysync config get <key>\n\nPrint the current value of a configuration key.",
+	KeyConfigSetUsageHeader:     "Usage: agysync config set <key> <value>\n       agysync config set <key>=<value>\n\nValidate and save a configuration value to config.yaml.",
+	KeyConfigUnsetUsageHeader:   "Usage: agysync config unset <key>\n\nRemove a roots.<name> mapping or reset a setting to its default value.",
+	KeyConfigUnknownAction:      "Unknown config action: %q",
+	KeyConfigListArgsErr:        "config list does not accept positional arguments",
+	KeyConfigGetArgsErr:         "config get requires exactly one key: agysync config get <key>",
+	KeyConfigSetArgsErr:         "config set requires <key> <value> or <key>=<value>",
+	KeyConfigUnsetArgsErr:       "config unset requires exactly one key: agysync config unset <key>",
+	KeyConfigUpdated:            "Updated %s = %s in %s",
+	KeyConfigRootRemoved:        "Removed %s from %s",
+	KeyConfigResetDefault:       "Reset %s to default (%s) in %s",
+	KeyConfigCleared:            "Cleared %s in %s",
+	KeyConfigErrUnknownKey:      "unknown configuration key %q",
+	KeyConfigErrRootNotFound:    "root %q is not defined in config.yaml",
+	KeyConfigErrInvalidRootName: "invalid root name in %q (use letters, digits, '-' or '_', starting with a letter or digit)",
+	KeyConfigErrInvalidValue:    "invalid value for %q: %v",
+	KeyConfigWarnRemoteMismatch: "[WARN] Existing Git repository at %s still points origin to %q. Update it manually with: git -C %q remote set-url origin %q",
+	KeyConfigWarnRemoteStillSet: "[WARN] Existing Git repository at %s still has origin configured as %q.",
 
 	// status command
 	KeyStatusUsageHeader:    "Usage: agysync status [options]\n\nShow local vs. repository state (read-only).",

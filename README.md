@@ -95,7 +95,7 @@ The workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) runs t
 - **Windows:** `%APPDATA%\agysync\config.yaml`
 - **macOS:** `~/Library/Application Support/agysync/config.yaml`
 
-*(You can also override the config file location with the `AGYSYNC_CONFIG` environment variable or the `--config <path>` flag. To set the CLI language for a single run without changing `config.yaml`, use `--lang <en|es|auto>` or `AGYSYNC_LANG` — `--lang` only persists to `config.yaml` when running `agysync init`.)*
+*(You can also override the config file location with the `AGYSYNC_CONFIG` environment variable or the `--config <path>` flag. To set the CLI language for a single run without changing `config.yaml`, use `--lang <en|es|auto>` or `AGYSYNC_LANG`; to persist a setting change in `config.yaml`, use `agysync config set language <en|es|auto>` or `agysync init`.)*
 
 ### Example on Linux
 
@@ -227,6 +227,19 @@ agysync pull
   Creates `config.yaml` by auto-detecting default paths and suggesting `roots` from `projects/*.json`.
   Flags: `--remote <url>`, `--machine <name>`, `--repo-path <path>`, `--branch <branch>`, `--antigravity-dir <path>`, `--config-dir <path>`, `--non-interactive`, `--force`.
 
+- **`agysync config <list | get | set | unset>`**
+  Inspects or updates settings in an existing `config.yaml` using dot-notation keys (`machine_name`, `language`, `roots.<name>`, `sync.include_mcp_config`, etc.):
+  - `list`: print all effective settings in `key=value` format.
+  - `get <key>`: print the current value of `<key>`.
+  - `set <key> <value>` (or `set <key>=<value>`): validate and save a new value (`unset` removes `roots.<name>`, clears `remote_url`, or resets other keys to their defaults; changing `remote_url` only updates `config.yaml` and warns if an existing Git `origin` differs).
+  ```bash
+  agysync config list
+  agysync config set language es
+  agysync config set sync.include_mcp_config true
+  agysync config set roots.work /home/user/work
+  agysync config unset roots.work
+  ```
+
 - **`agysync status`**
   Shows (read-only) whether Antigravity is running, how many conversations are local-only, repo-only, or newer on either side, and whether any URIs lack a mapped root.
 
@@ -304,7 +317,7 @@ antigravity-sync-data/
 - **An imported conversation is missing from the sidebar after opening Antigravity:**
   Close Antigravity and run `agysync pull --only <uuid> --force-overwrite --refresh-hub-cache` to clear `agyhub_summaries_proto.pb` (it stays backed up in `backup_dir`) so Antigravity regenerates its UI cache from `conversation_summaries.db`.
 - **`status` or `doctor` warns about unmapped URIs:**
-  Add a new key under `roots` in `config.yaml` on all of your machines with each OS's equivalent path, then run `push` / `pull` again.
+  Add a new key under `roots` on all of your machines (for example `agysync config set roots.<name> <path>`) with each OS's equivalent path, then run `push` / `pull` again.
 - **Need to undo the last `pull`:**
   Close Antigravity and run `agysync restore-backup latest`.
 - **Same conversation edited on two machines before syncing:**

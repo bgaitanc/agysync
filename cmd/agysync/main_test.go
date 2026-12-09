@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -133,5 +134,216 @@ func TestCLILanguageHelpAndErrors(t *testing.T) {
 	code = run([]string{"--lang", "fr", "status"}, strings.NewReader(""), &out, &errOut)
 	if code != 2 || !strings.Contains(errOut.String(), "fr") {
 		t.Fatalf("invalid --lang should exit 2: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+}
+
+func TestCLIConfigListGetSetUnset(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "cfg.yaml")
+	agyDir := filepath.Join(tmp, "antigravity")
+	cfgDir := filepath.Join(tmp, "config")
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(cfgDir, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(config.EnvLanguage, "")
+
+	var out, errOut bytes.Buffer
+	code := run([]string{
+		"init",
+		"--config", cfgPath,
+		"--lang", "en",
+		"--non-interactive",
+		"--machine", "cli-box",
+		"--antigravity-dir", agyDir,
+		"--config-dir", cfgDir,
+		"--repo-path", repoDir,
+	}, strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("init failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// config --help and config set --help
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "--lang", "en", "--help"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "agysync config <action>") {
+		t.Fatalf("config --help failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "set", "--lang", "es", "--help"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(errOut.String(), "Valida y guarda") {
+		t.Fatalf("config set --help failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// config list
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "list", "--config", cfgPath}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "machine_name=cli-box\n") || !strings.Contains(out.String(), "sync.include_mcp_config=false\n") {
+		t.Fatalf("config list failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// config set <key> <value> and <key>=<value>
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "set", "--config", cfgPath, "sync.include_mcp_config", "true"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "Updated sync.include_mcp_config = true") {
+		t.Fatalf("config set mcp failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	workRoot := filepath.Join(tmp, "work")
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "set", "--config", cfgPath, "roots.work=" + workRoot}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "Updated roots.work = "+workRoot) {
+		t.Fatalf("config set roots.work= failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// config get
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "get", "--config", cfgPath, "roots.work"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || strings.TrimSpace(out.String()) != workRoot {
+		t.Fatalf("config get roots.work failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// Setting language immediately uses new language for output unless --lang/AGYSYNC_LANG is set.
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "set", "--config", cfgPath, "language", "es"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "Actualizado language = es") {
+		t.Fatalf("config set language es failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// --lang en overrides output language without mutating config.
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "set", "--config", cfgPath, "--lang", "en", "sync.max_file_size_mb", "80"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "Updated sync.max_file_size_mb = 80") {
+		t.Fatalf("config set max_file_size_mb with --lang en failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// config unset root & scalar
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "unset", "--config", cfgPath, "roots.work"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "Eliminado roots.work") {
+		t.Fatalf("config unset roots.work failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "unset", "--config", cfgPath, "sync.max_file_size_mb"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "Restablecido sync.max_file_size_mb al valor por defecto (40)") {
+		t.Fatalf("config unset max_file_size_mb failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// Verify persisted state in config.yaml
+	reloaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load config failed: %v", err)
+	}
+	if reloaded.Language != "es" || !reloaded.Sync.MCPConfigEnabled() || reloaded.Sync.MaxFileSizeMB != 40 {
+		t.Fatalf("unexpected persisted config: %+v", reloaded)
+	}
+	if _, ok := reloaded.Roots["work"]; ok {
+		t.Fatalf("expected roots.work to be removed, still present: %+v", reloaded.Roots)
+	}
+
+	// Error exit codes (exit 2 for usage/arg errors, exit 1 for key/value/missing config errors)
+	errorCases := []struct {
+		args     []string
+		wantCode int
+	}{
+		{[]string{"config", "bogus"}, 2},
+		{[]string{"config", "list", "--config", cfgPath, "extra"}, 2},
+		{[]string{"config", "get", "--config", cfgPath}, 2},
+		{[]string{"config", "set", "--config", cfgPath, "onlyone"}, 2},
+		{[]string{"config", "unset", "--config", cfgPath}, 2},
+		{[]string{"config", "get", "--config", cfgPath, "bad_key"}, 1},
+		{[]string{"config", "set", "--config", cfgPath, "language", "fr"}, 1},
+		{[]string{"config", "get", "--config", filepath.Join(tmp, "missing.yaml"), "language"}, 1},
+	}
+	for _, tc := range errorCases {
+		out.Reset()
+		errOut.Reset()
+		got := run(tc.args, strings.NewReader(""), &out, &errOut)
+		if got != tc.wantCode {
+			t.Errorf("run(%v) code = %d, want %d (errOut=%q)", tc.args, got, tc.wantCode, errOut.String())
+		}
+	}
+}
+
+func TestCLIConfigRemoteURLWarningDoesNotMutateGitRemote(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skipf("git not installed: %v", err)
+	}
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "cfg.yaml")
+	repoDir := filepath.Join(tmp, "repo")
+	oldURL := "https://example.com/old.git"
+	newURL := "https://example.com/new.git"
+
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init"},
+		{"remote", "add", "origin", oldURL},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+	}
+
+	cfg, err := config.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Language = "en"
+	cfg.RepoPath = repoDir
+	cfg.RemoteURL = oldURL
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := run([]string{"config", "set", "--config", cfgPath, "remote_url", newURL}, strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("config set remote_url failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "[WARN]") || !strings.Contains(out.String(), oldURL) || !strings.Contains(out.String(), "remote set-url origin") {
+		t.Fatalf("expected remote mismatch warning, got out=%q", out.String())
+	}
+
+	// Verify git remote origin was NOT modified automatically.
+	cmd := exec.Command("git", "remote", "get-url", "origin")
+	cmd.Dir = repoDir
+	gitOut, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git remote get-url origin failed: %v", err)
+	}
+	if strings.TrimSpace(string(gitOut)) != oldURL {
+		t.Fatalf("git origin remote was unexpectedly modified to %q, want %q", strings.TrimSpace(string(gitOut)), oldURL)
+	}
+
+	// Unsetting remote_url also warns without mutating git origin.
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "unset", "--config", cfgPath, "remote_url"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("config unset remote_url failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "Cleared remote_url") || !strings.Contains(out.String(), "[WARN]") {
+		t.Fatalf("expected cleared + warning output, got %q", out.String())
 	}
 }

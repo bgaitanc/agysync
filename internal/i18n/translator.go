@@ -47,6 +47,28 @@ const (
 	KeyInitWarnPrepareRepo   Key = "init.warn_prepare_repo"
 	KeyInitRepoReady         Key = "init.repo_ready"
 
+	// config command
+	KeyConfigUsageHeader        Key = "config.usage_header"
+	KeyConfigListUsageHeader    Key = "config.list.usage_header"
+	KeyConfigGetUsageHeader     Key = "config.get.usage_header"
+	KeyConfigSetUsageHeader     Key = "config.set.usage_header"
+	KeyConfigUnsetUsageHeader   Key = "config.unset.usage_header"
+	KeyConfigUnknownAction      Key = "config.unknown_action"
+	KeyConfigListArgsErr        Key = "config.list.args_err"
+	KeyConfigGetArgsErr         Key = "config.get.args_err"
+	KeyConfigSetArgsErr         Key = "config.set.args_err"
+	KeyConfigUnsetArgsErr       Key = "config.unset.args_err"
+	KeyConfigUpdated            Key = "config.updated"
+	KeyConfigRootRemoved        Key = "config.root_removed"
+	KeyConfigResetDefault       Key = "config.reset_default"
+	KeyConfigCleared            Key = "config.cleared"
+	KeyConfigErrUnknownKey      Key = "config.err.unknown_key"
+	KeyConfigErrRootNotFound    Key = "config.err.root_not_found"
+	KeyConfigErrInvalidRootName Key = "config.err.invalid_root_name"
+	KeyConfigErrInvalidValue    Key = "config.err.invalid_value"
+	KeyConfigWarnRemoteMismatch Key = "config.warn.remote_mismatch"
+	KeyConfigWarnRemoteStillSet Key = "config.warn.remote_still_set"
+
 	// status command
 	KeyStatusUsageHeader     Key = "status.usage_header"
 	KeyStatusMachine         Key = "status.machine"

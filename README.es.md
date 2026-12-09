@@ -95,7 +95,7 @@ El workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) ejecuta
 - **Windows:** `%APPDATA%\agysync\config.yaml`
 - **macOS:** `~/Library/Application Support/agysync/config.yaml`
 
-*(También puedes indicar otra ruta mediante la variable de entorno `AGYSYNC_CONFIG` o el flag `--config <ruta>`. Para cambiar el idioma del CLI solo en una ejecución sin modificar `config.yaml`, usa `--lang <en|es|auto>` o `AGYSYNC_LANG`; `--lang` únicamente se guarda en `config.yaml` al ejecutar `agysync init`.)*
+*(También puedes indicar otra ruta mediante la variable de entorno `AGYSYNC_CONFIG` o el flag `--config <ruta>`. Para cambiar el idioma del CLI solo en una ejecución sin modificar `config.yaml`, usa `--lang <en|es|auto>` o `AGYSYNC_LANG`; para guardar un cambio permanente en `config.yaml`, usa `agysync config set language <en|es|auto>` o `agysync init`.)*
 
 ### Ejemplo en Linux
 
@@ -227,6 +227,19 @@ agysync pull
   Crea `config.yaml` detectando rutas por defecto y sugiriendo `roots` a partir de `projects/*.json`.
   Flags: `--remote <url>`, `--machine <nombre>`, `--repo-path <ruta>`, `--branch <rama>`, `--antigravity-dir <ruta>`, `--config-dir <ruta>`, `--non-interactive`, `--force`.
 
+- **`agysync config <list | get | set | unset>`**
+  Consulta o modifica ajustes en un `config.yaml` existente usando claves con notación de punto (`machine_name`, `language`, `roots.<nombre>`, `sync.include_mcp_config`, etc.):
+  - `list`: muestra todos los ajustes efectivos en formato `clave=valor`.
+  - `get <clave>`: imprime el valor actual de `<clave>`.
+  - `set <clave> <valor>` (o `set <clave>=<valor>`): valida y guarda un nuevo valor (`unset` elimina `roots.<nombre>`, limpia `remote_url` o restablece el valor por defecto en el resto de claves; cambiar `remote_url` solo actualiza `config.yaml` y muestra un aviso si el remoto `origin` de Git existente difiere).
+  ```bash
+  agysync config list
+  agysync config set language es
+  agysync config set sync.include_mcp_config true
+  agysync config set roots.work /home/user/work
+  agysync config unset roots.work
+  ```
+
 - **`agysync status`**
   Muestra en solo lectura si Antigravity está abierto, cuántas conversaciones están solo en local, solo en el repo o más recientes, y si hay URIs sin raíz mapeada.
 
@@ -304,7 +317,7 @@ antigravity-sync-data/
 - **Una conversación importada no aparece en la barra lateral al abrir Antigravity:**
   Cierra Antigravity y ejecuta `agysync pull --only <uuid> --force-overwrite --refresh-hub-cache` para limpiar `agyhub_summaries_proto.pb` (queda respaldado en `backup_dir`) y que Antigravity regenere su caché de UI desde `conversation_summaries.db`.
 - **`status` o `doctor` avisa de URIs sin raíz mapeada:**
-  Agrega una nueva clave en `roots` dentro de `config.yaml` en todas tus máquinas con su ruta equivalente en cada SO y vuelve a ejecutar `push` / `pull`.
+  Agrega una nueva clave en `roots` en todas tus máquinas (por ejemplo `agysync config set roots.<nombre> <ruta>`) con su ruta equivalente en cada SO y vuelve a ejecutar `push` / `pull`.
 - **Necesitas deshacer el último `pull`:**
   Cierra Antigravity y ejecuta `agysync restore-backup latest`.
 - **Conflicto si editaste la misma conversación en dos equipos antes de sincronizar:**

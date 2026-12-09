@@ -88,6 +88,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		return 0
 	case "init":
 		return cmdInit(cfgPathOverride, langFlag, subArgs, in, out, errOut, tr)
+	case "config":
+		return cmdConfig(cfgPathOverride, langFlag, subArgs, out, errOut, tr)
 	case "status":
 		return cmdStatus(cfgPathOverride, subArgs, out, errOut, tr)
 	case "push":
@@ -321,6 +323,212 @@ func cmdInit(cfgOverride, langFlag string, args []string, in io.Reader, out, err
 		}
 	}
 	return 0
+}
+
+func cmdConfig(cfgOverride, langFlag string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprintln(out, tr.T(i18n.KeyConfigUsageHeader))
+		return 0
+	}
+
+	action := args[0]
+	actionArgs := args[1:]
+	switch action {
+	case "list":
+		return cmdConfigList(cfgOverride, actionArgs, out, errOut, tr)
+	case "get":
+		return cmdConfigGet(cfgOverride, actionArgs, out, errOut, tr)
+	case "set":
+		return cmdConfigSet(cfgOverride, langFlag, actionArgs, out, errOut, tr)
+	case "unset":
+		return cmdConfigUnset(cfgOverride, langFlag, actionArgs, out, errOut, tr)
+	default:
+		fmt.Fprintln(errOut, tr.T(i18n.KeyConfigUnknownAction, action))
+		fmt.Fprintln(errOut)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyConfigUsageHeader))
+		return 2
+	}
+}
+
+func cmdConfigList(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("config list", i18n.KeyConfigListUsageHeader, tr, errOut)
+	if done, code := parseFlags(fs, args); done {
+		return code
+	}
+	if len(fs.Args()) != 0 {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigListArgsErr)))
+		return 2
+	}
+
+	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
+	if err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		return 1
+	}
+
+	for _, e := range config.ListEntries(cfg) {
+		fmt.Fprintf(out, "%s=%s\n", e.Key, e.Value)
+	}
+	return 0
+}
+
+func cmdConfigGet(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("config get", i18n.KeyConfigGetUsageHeader, tr, errOut)
+	if done, code := parseFlags(fs, args); done {
+		return code
+	}
+	pos := fs.Args()
+	if len(pos) != 1 {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigGetArgsErr)))
+		return 2
+	}
+
+	key := strings.TrimSpace(pos[0])
+	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
+	if err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		return 1
+	}
+
+	val, err := config.GetValue(cfg, key)
+	if err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, formatConfigKeyError(err, key, tr)))
+		return 1
+	}
+	fmt.Fprintln(out, val)
+	return 0
+}
+
+func cmdConfigSet(cfgOverride, langFlag string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("config set", i18n.KeyConfigSetUsageHeader, tr, errOut)
+	if done, code := parseFlags(fs, args); done {
+		return code
+	}
+	pos := fs.Args()
+	var key, val string
+	switch len(pos) {
+	case 2:
+		key, val = pos[0], pos[1]
+	case 1:
+		k, v, ok := strings.Cut(pos[0], "=")
+		if !ok {
+			fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigSetArgsErr)))
+			return 2
+		}
+		key, val = k, v
+	default:
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigSetArgsErr)))
+		return 2
+	}
+
+	key = strings.TrimSpace(key)
+	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride, tr)
+	if err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		return 1
+	}
+
+	normVal, err := config.SetValue(cfg, key, val)
+	if err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, formatConfigKeyError(err, key, tr)))
+		return 1
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyInitErrSavingConfig, err))
+		return 1
+	}
+
+	if key == "language" && strings.TrimSpace(langFlag) == "" && strings.TrimSpace(os.Getenv(config.EnvLanguage)) == "" {
+		if loc, err := i18n.Resolve("", "", cfg.Language); err == nil {
+			tr = i18n.New(loc)
+		}
+	}
+
+	fmt.Fprintln(out, tr.T(i18n.KeyConfigUpdated, key, normVal, cfgPath))
+	if key == "remote_url" {
+		warnIfGitOriginDiffers(out, cfg, tr)
+	}
+	return 0
+}
+
+func cmdConfigUnset(cfgOverride, langFlag string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("config unset", i18n.KeyConfigUnsetUsageHeader, tr, errOut)
+	if done, code := parseFlags(fs, args); done {
+		return code
+	}
+	pos := fs.Args()
+	if len(pos) != 1 {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigUnsetArgsErr)))
+		return 2
+	}
+
+	key := strings.TrimSpace(pos[0])
+	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride, tr)
+	if err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		return 1
+	}
+
+	removed, newVal, err := config.UnsetValue(cfg, key)
+	if err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, formatConfigKeyError(err, key, tr)))
+		return 1
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyInitErrSavingConfig, err))
+		return 1
+	}
+
+	if key == "language" && strings.TrimSpace(langFlag) == "" && strings.TrimSpace(os.Getenv(config.EnvLanguage)) == "" {
+		if loc, err := i18n.Resolve("", "", cfg.Language); err == nil {
+			tr = i18n.New(loc)
+		}
+	}
+
+	switch {
+	case removed:
+		fmt.Fprintln(out, tr.T(i18n.KeyConfigRootRemoved, key, cfgPath))
+	case newVal == "":
+		fmt.Fprintln(out, tr.T(i18n.KeyConfigCleared, key, cfgPath))
+	default:
+		fmt.Fprintln(out, tr.T(i18n.KeyConfigResetDefault, key, newVal, cfgPath))
+	}
+
+	if key == "remote_url" {
+		warnIfGitOriginDiffers(out, cfg, tr)
+	}
+	return 0
+}
+
+func warnIfGitOriginDiffers(out io.Writer, cfg *config.Config, tr *i18n.Translator) {
+	if _, err := os.Stat(filepath.Join(cfg.RepoPath, ".git")); err != nil {
+		return
+	}
+	gitURL, err := gitrepo.RemoteURL(cfg.RepoPath, "origin")
+	if err != nil || gitURL == "" || gitURL == cfg.RemoteURL {
+		return
+	}
+	if cfg.RemoteURL == "" {
+		fmt.Fprintln(out, tr.T(i18n.KeyConfigWarnRemoteStillSet, cfg.RepoPath, gitURL))
+		return
+	}
+	fmt.Fprintln(out, tr.T(i18n.KeyConfigWarnRemoteMismatch, cfg.RepoPath, gitURL, cfg.RepoPath, cfg.RemoteURL))
+}
+
+func formatConfigKeyError(err error, key string, tr *i18n.Translator) string {
+	switch {
+	case errors.Is(err, config.ErrUnknownKey):
+		return tr.T(i18n.KeyConfigErrUnknownKey, key)
+	case errors.Is(err, config.ErrRootNotFound):
+		return tr.T(i18n.KeyConfigErrRootNotFound, key)
+	case errors.Is(err, config.ErrInvalidRootName):
+		return tr.T(i18n.KeyConfigErrInvalidRootName, key)
+	case errors.Is(err, config.ErrInvalidValue):
+		detail := strings.TrimPrefix(err.Error(), config.ErrInvalidValue.Error()+": ")
+		return tr.T(i18n.KeyConfigErrInvalidValue, key, detail)
+	default:
+		return err.Error()
+	}
 }
 
 func cmdStatus(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {

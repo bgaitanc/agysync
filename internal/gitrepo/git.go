@@ -92,6 +92,15 @@ func HasRemote(repoPath, remoteName string) bool {
 	return err == nil
 }
 
+// RemoteURL returns the configured URL for remoteName (e.g. "origin") in repoPath.
+func RemoteURL(repoPath, remoteName string) (string, error) {
+	out, err := runGit(repoPath, "remote", "get-url", remoteName)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
 // HasRemoteBranch checks whether origin/<branch> already has commits on the remote.
 func HasRemoteBranch(repoPath, remoteName, branch string) (bool, error) {
 	out, err := runGit(repoPath, "ls-remote", "--heads", remoteName, branch)
