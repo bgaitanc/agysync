@@ -89,6 +89,22 @@ This generates the following binaries inside `dist/`:
 
 The workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) runs tests on Ubuntu and Windows for every `push` and `pull_request`, and publishes prebuilt binaries plus `SHA256SUMS.txt` to GitHub Releases whenever a `v*` tag is pushed.
 
+### Manual page (Linux / macOS)
+
+```bash
+# Install English and Spanish agysync(1) man pages from source (override PREFIX for user-local install)
+make install-man
+make install-man PREFIX=~/.local
+
+# Read the installed man page
+man agysync
+man -L es agysync
+
+# Or read the embedded man page directly from the binary (useful after `go install`)
+agysync man | man -l -
+agysync man -l es | man -l -
+```
+
 ---
 
 ## Configuration (`config.yaml`)
@@ -276,6 +292,9 @@ agysync pull
 
 - **`agysync doctor`**
   Checks `git` availability, `config.yaml` syntax, Antigravity daemon status, SQLite integrity (`PRAGMA integrity_check`) for `conversation_summaries.db` and every `conversations/*.db`, `roots` coverage, and GitHub remote connectivity.
+
+- **`agysync man`**
+  Prints the embedded `agysync(1)` manual page in roff format, honoring `-l, --lang` and `AGYSYNC_LANG` (pipe to `man -l -` to view interactively).
 
 - **`agysync version`**
   Prints the binary version, OS, and architecture (also `-v, --version`).

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	manpages "github.com/bgaitanc/agysync/docs/man"
 	"github.com/bgaitanc/agysync/internal/config"
 )
 
@@ -639,5 +640,48 @@ func TestCLIPushPullPruneRejectsOnlyAndPrintsHelp(t *testing.T) {
 		if !strings.Contains(errOut.String(), "-p, --dry-run") || !strings.Contains(errOut.String(), "-P, --prune") {
 			t.Fatalf("%s --help missing -p/--dry-run or -P/--prune flag in %q", sub, errOut.String())
 		}
+	}
+}
+
+func TestCLIManCommand(t *testing.T) {
+	t.Setenv(config.EnvConfigPath, filepath.Join(t.TempDir(), "nonexistent.yaml"))
+	t.Setenv(config.EnvLanguage, "")
+
+	var out, errOut bytes.Buffer
+
+	if code := run([]string{"man", "-l", "en"}, strings.NewReader(""), &out, &errOut); code != 0 || out.String() != manpages.EN {
+		t.Fatalf("man -l en failed: code=%d err=%q len=%d", code, errOut.String(), out.Len())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"-l", "es", "man"}, strings.NewReader(""), &out, &errOut); code != 0 || out.String() != manpages.ES {
+		t.Fatalf("-l es man failed: code=%d err=%q len=%d", code, errOut.String(), out.Len())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"man", "-l", "es"}, strings.NewReader(""), &out, &errOut); code != 0 || out.String() != manpages.ES {
+		t.Fatalf("man -l es failed: code=%d err=%q len=%d", code, errOut.String(), out.Len())
+	}
+
+	t.Setenv(config.EnvLanguage, "es")
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"man"}, strings.NewReader(""), &out, &errOut); code != 0 || out.String() != manpages.ES {
+		t.Fatalf("AGYSYNC_LANG=es man failed: code=%d err=%q len=%d", code, errOut.String(), out.Len())
+	}
+
+	t.Setenv(config.EnvLanguage, "")
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"man", "--help"}, strings.NewReader(""), &out, &errOut); code != 0 || out.Len() != 0 || !strings.Contains(errOut.String(), "agysync man") {
+		t.Fatalf("man --help failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"man", "unexpected"}, strings.NewReader(""), &out, &errOut); code != 2 || errOut.Len() == 0 {
+		t.Fatalf("man unexpected failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 }

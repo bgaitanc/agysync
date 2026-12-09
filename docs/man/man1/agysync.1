@@ -1,0 +1,381 @@
+.TH AGYSYNC 1 "2026-12-09" "agysync" "User Commands"
+.SH NAME
+agysync \- cross-OS backup and sync for Google Antigravity conversations
+.SH SYNOPSIS
+.B agysync
+.RI [ \-c | \-\-config " " \fIpath\fR ]
+.RI [ \-l | \-\-lang " " \fIen|es|auto\fR ]
+.I command
+.RI [ options ]
+.br
+.B agysync
+.RB [ \-h | \-\-help ]
+.RB [ \-v | \-\-version ]
+.SH DESCRIPTION
+.B agysync
+is a cross\-platform CLI tool written in Go (\fBCGO_ENABLED=0\fR,
+single static binary) to back up and synchronize Google Antigravity
+conversations, project entries, and portable global customizations across
+Linux, Windows, and macOS using a private GitHub repository.
+.PP
+Unlike plain folder synchronization,
+.B agysync
+is designed to keep SQLite databases and cross\-OS paths consistent:
+.TP
+.B Consistent snapshots
+Uses SQLite \fBVACUUM INTO\fR followed by \fBPRAGMA integrity_check\fR during
+.B push
+without modifying live WAL databases.
+.TP
+.B Strictly additive merging
+Never overwrites \fBconversation_summaries.db\fR as a whole file.
+Instead, it merges by \fBconversation_id\fR and \fBlast_modified_time\fR,
+refreshing \fBconversations_fts\fR only for imported threads.
+.TP
+.B Portable path and protobuf rewriting
+Translates OS\-specific URIs using configurable \fBroots\fR mappings
+(\fBagysync://root/...\fR) and rewrites binary protobuf wire fields
+(\fBraw_summary\fR and \fBtrajectory_metadata_blob\fR) with post\-write
+validation.
+.TP
+.B Project deduplication
+Reuses existing local \fBproject_id\fR values when the same repository exists
+on multiple operating systems.
+.TP
+.B Safety guards
+Blocks
+.B pull
+whenever Antigravity is running (\fBdaemon/*.json\fR) and creates an automatic
+\fBpre\-sync\fR backup before modifying local files.
+.TP
+.B Readable Markdown archive
+Generates browsable Markdown transcripts under \fBarchive/\fR in the sync
+repository (or standalone via \fBexport\-md\fR).
+.PP
+Note: The remote sync repository (\fBremote_url\fR) should always be private,
+as transcripts and \fBbrain/\fR artifacts may contain code snippets, file paths,
+and sensitive work context.
+.SH GLOBAL OPTIONS
+All subcommands accept global options before or after the subcommand name.
+Short flags can be bundled in POSIX style (for example,
+.B agysync push \-pP
+or
+.BR "agysync pull \-fPr" ).
+.TP
+.BR \-c ", " \-\-config " " \fIpath\fR
+Path to \fBconfig.yaml\fR. Overrides the default per\-OS location and
+\fBAGYSYNC_CONFIG\fR.
+.TP
+.BR \-l ", " \-\-lang " " \fIen|es|auto\fR
+CLI language for this invocation (\fBen\fR, \fBes\fR, or \fBauto\fR).
+Overrides \fBAGYSYNC_LANG\fR and \fBlanguage\fR in \fBconfig.yaml\fR.
+.TP
+.BR \-h ", " \-\-help
+Show usage help for the root command or the specified subcommand and exit.
+.TP
+.BR \-v ", " \-\-version
+Print the installed \fBagysync\fR version, OS, and architecture and exit.
+.SH COMMANDS
+.SS init
+.B agysync init
+.RI [ options ]
+.PP
+Create a local \fBconfig.yaml\fR by auto\-detecting Antigravity paths and
+suggesting \fBroots\fR from \fBprojects/*.json\fR.
+.TP
+.BR \-r ", " \-\-remote " " \fIurl\fR
+Private GitHub repository URL.
+.TP
+.BR \-m ", " \-\-machine " " \fIname\fR
+Identifier name for this machine.
+.TP
+.BR \-p ", " \-\-repo\-path " " \fIpath\fR
+Local folder where the data repository will be cloned.
+.TP
+.BR \-b ", " \-\-branch " " \fIbranch\fR
+Git branch to use (default \fBmain\fR).
+.TP
+.BR \-a ", " \-\-antigravity\-dir " " \fIpath\fR
+Path to \fB~/.gemini/antigravity\fR.
+.TP
+.BR \-d ", " \-\-config\-dir " " \fIpath\fR
+Path to \fB~/.gemini/config\fR.
+.TP
+.BR \-y ", " \-\-non\-interactive
+Do not prompt interactively; write configuration directly from flags
+and defaults.
+.TP
+.BR \-f ", " \-\-force
+Overwrite \fBconfig.yaml\fR if it already exists.
+.SS config
+.B agysync config
+.I action
+.RI [ arguments ]
+.PP
+Inspect or update settings in an existing \fBconfig.yaml\fR using
+dot\-notation keys.
+.TP
+.B list
+Print all effective settings in \fBkey=value\fR format.
+.TP
+.BI get " key"
+Print the current value of \fIkey\fR.
+.TP
+.BI set " key value"
+Validate and save a new value (also accepts \fIkey=value\fR).
+Updating \fBremote_url\fR only modifies \fBconfig.yaml\fR and warns if an
+existing Git \fBorigin\fR remote differs.
+.TP
+.BI unset " key"
+Remove a \fBroots.<name>\fR entry, clear \fBremote_url\fR, or reset other keys
+to their defaults.
+.TP
+.B help
+Show usage summary for \fBconfig\fR actions.
+.SS status
+.B agysync status
+.RI [ options ]
+.PP
+Show (read\-only) whether Antigravity is running, how many conversations are
+local\-only, repository\-only, or newer on either side, pending customization or
+prune actions, and any workspace URIs lacking a mapped root.
+.SS push
+.B agysync push
+.RI [ options ]
+.PP
+Take consistent snapshots (\fBVACUUM INTO\fR), translate paths and protobufs,
+update \fBarchive/*.md\fR, export projects and global customizations, and run
+\fBgit commit\fR + \fBgit push\fR. Automatically skips unchanged conversations.
+.TP
+.BR \-o ", " \-\-only " " \fIuuid\fR
+Process only one conversation (accepts a full UUID or unique prefix).
+.TP
+.BR \-p ", " \-\-dry\-run
+Preview what would be exported or pruned without writing anything.
+.TP
+.BR \-P ", " \-\-prune
+Remove locally deleted conversations, archived \fB.md\fR files, projects,
+skills, global rules, and opt\-in \fBmcp_config.json\fR from the sync repository
+and record tombstones in \fBdeletions.json\fR.
+Previewable with \fB\-\-dry\-run\fR; incompatible with \fB\-\-only\fR.
+.TP
+.BR \-G ", " \-\-no\-git\-push
+Create a local commit in \fBrepo_path\fR without running \fBgit push\fR.
+.TP
+.BR \-t ", " \-\-include\-thinking
+Include collapsible \fB<details>\fR reasoning blocks in exported Markdown files.
+.TP
+.BR \-f ", " \-\-force
+Re\-export conversations even when timestamps and step counts have not changed.
+.TP
+.BR \-m ", " \-\-message " " \fItext\fR
+Custom Git commit message.
+.SS pull
+.B agysync pull
+.RI [ options ]
+.PP
+Additively import new or newer conversations (including title/annotation renames
+and project name updates while preserving local permissions and paths), plus
+global rules and skills. Fails immediately if Antigravity is running. Creates an
+automatic \fBpre\-sync\fR backup before writing.
+.TP
+.BR \-o ", " \-\-only " " \fIuuid\fR
+Import only one conversation (full UUID or unique prefix).
+.TP
+.BR \-p ", " \-\-dry\-run
+Show what would be imported, renamed, deduplicated, or pruned without modifying
+local files.
+.TP
+.BR \-P ", " \-\-prune
+Propagate deletions recorded in \fBdeletions.json\fR to this machine
+without touching unpushed local items or newer local edits.
+Incompatible with \fB\-\-only\fR.
+.TP
+.BR \-B ", " \-\-no\-backup
+Skip creating the automatic \fBpre\-sync\fR backup.
+.TP
+.BR \-f ", " \-\-force\-overwrite
+Overwrite local conversations even if the local version has a newer
+\fBlast_modified_time\fR.
+.TP
+.BR \-r ", " \-\-refresh\-hub\-cache
+Remove \fBagyhub_summaries_proto.pb\fR (backed up first) so Antigravity rebuilds
+its sidebar UI cache from \fBconversation_summaries.db\fR.
+.SS export\-md
+.B agysync export\-md
+.RI [ options ]
+.PP
+Export local conversations to readable Markdown files without needing a sync
+repository or Git.
+.TP
+.BR \-d ", " \-\-out " " \fIdir\fR
+Output directory (default \fB./agysync\-markdown\-export\fR).
+.TP
+.BR \-o ", " \-\-only " " \fIuuid\fR
+Export only one conversation (full UUID or unique prefix).
+.TP
+.BR \-t ", " \-\-include\-thinking
+Include \fB<details>\fR reasoning blocks in exported Markdown files.
+.SS restore\-backup
+.B agysync restore\-backup
+.RI [ options ]
+.RI [ list | \fItimestamp\fR | latest ]
+.PP
+List automatic \fBpre\-sync\fR backups (default when no argument or \fBlist\fR
+is given) or restore \fB~/.gemini/antigravity\fR and \fBprojects/\fR to the
+state prior to a \fBpull\fR. Fails if Antigravity is running.
+.TP
+.BR \-k ", " \-\-keep\-created
+Keep files that were newly created during the \fBpull\fR instead of deleting
+them during rollback.
+.SS doctor
+.B agysync doctor
+.RI [ options ]
+.PP
+Verify \fBgit\fR availability, \fBconfig.yaml\fR syntax, Antigravity daemon
+status, SQLite integrity (\fBPRAGMA integrity_check\fR) for
+\fBconversation_summaries.db\fR and every \fBconversations/*.db\fR, \fBroots\fR
+coverage, global customizations, and GitHub remote connectivity.
+.SS man
+.B agysync man
+.RI [ options ]
+.PP
+Print the embedded
+.BR agysync (1)
+manual page in roff format to standard output, honoring \fB\-l, \-\-lang\fR
+and \fBAGYSYNC_LANG\fR (does not require \fBconfig.yaml\fR).
+Pipe to \fBman \-l \-\fR to view interactively.
+.SS version
+.B agysync version
+.PP
+Print the binary version, operating system, and architecture.
+.SS help
+.B agysync help
+.PP
+Print the root CLI usage summary.
+.SH CONFIGURATION
+Each machine stores its own local \fBconfig.yaml\fR outside the synced data
+repository. The golden rule of \fBroots\fR is that key names (\fBprojects\fR,
+\fBwork\fR, \fBhome\fR, etc.) must match across all machines while their
+values point to the actual path on each OS; \fBagysync\fR applies
+longest\-prefix matching.
+.PP
+Example \fBconfig.yaml\fR:
+.PP
+.EX
+machine_name: linux\-workstation
+language: auto
+gemini_dir: /home/user/.gemini
+antigravity_dir: /home/user/.gemini/antigravity
+config_dir: /home/user/.gemini/config
+repo_path: /home/user/.local/share/agysync/data
+remote_url: git@github.com:<your\-username>/antigravity\-sync\-data.git
+branch: main
+backup_dir: /home/user/.gemini/antigravity\-pre\-sync\-backups
+roots:
+  projects: /home/user/projects
+  work: /home/user/work
+  home: /home/user
+sync:
+  include_step_outputs: false
+  include_thinking_in_md: false
+  max_file_size_mb: 40
+  keep_pre_sync_backups: 10
+  include_global_rules: true
+  include_global_skills: true
+  include_plugins_manifest: true
+  include_mcp_config: false
+.EE
+.SH ENVIRONMENT
+.TP
+.B AGYSYNC_CONFIG
+Override the default path to \fBconfig.yaml\fR
+(overridden by \fB\-c, \-\-config\fR).
+.TP
+.B AGYSYNC_LANG
+Override the configured CLI language (\fBen\fR, \fBes\fR, \fBauto\fR; overridden
+by \fB\-l, \-\-lang\fR).
+.TP
+.B XDG_CONFIG_HOME
+Base directory for user configuration on Linux (defaults to \fB~/.config\fR).
+.TP
+.B APPDATA
+Base directory for \fBconfig.yaml\fR on Windows.
+.TP
+.B LOCALAPPDATA
+Base directory for the default local data repository clone on Windows.
+.TP
+.BR LC_ALL ", " LC_MESSAGES ", " LANG ", " LANGUAGE
+POSIX locale variables inspected in order when language resolution
+is \fBauto\fR.
+.SH FILES
+.TP
+.B ~/.config/agysync/config.yaml
+Default configuration file on Linux (respects \fB$XDG_CONFIG_HOME\fR).
+.TP
+.B %APPDATA%\eagysync\econfig.yaml
+Default configuration file on Windows.
+.TP
+.B ~/Library/Application Support/agysync/config.yaml
+Default configuration file on macOS.
+.TP
+.B ~/.gemini/antigravity
+Default Antigravity data directory (\fBconversation_summaries.db\fR,
+\fBconversations/*.db\fR, \fBannotations/*.pbtxt\fR, \fBbrain/\fR, \fBdaemon/\fR).
+.TP
+.B ~/.gemini/config
+Default Antigravity configuration directory (\fBprojects/*.json\fR,
+\fBskills/\fR, \fBmcp_config.json\fR).
+.TP
+.BR ~/.gemini/GEMINI.md ", " ~/.gemini/AGENTS.md
+Portable global agent instructions synced additively when
+\fBsync.include_global_rules\fR is enabled.
+.TP
+.B ~/.gemini/antigravity\-pre\-sync\-backups
+Default directory for automatic \fBpre\-sync\fR snapshots created
+before \fBpull\fR.
+.SH EXIT STATUS
+.TP
+.B 0
+Successful execution (including \fB\-\-help\fR and \fB\-\-version\fR).
+.TP
+.B 1
+Runtime, configuration, Git, SQLite integrity, or sync error (including
+\fBdoctor\fR reporting errors or \fBpull\fR aborted while Antigravity is running).
+.TP
+.B 2
+Command\-line usage error (unknown subcommand, invalid flag, or invalid
+arguments).
+.SH EXAMPLES
+Initial setup and first backup:
+.PP
+.EX
+agysync init
+agysync doctor
+agysync push
+.EE
+.PP
+Preview and import on another machine (with Antigravity closed):
+.PP
+.EX
+agysync pull \-\-dry\-run
+agysync pull
+.EE
+.PP
+Inspect or modify settings and prune deleted items safely:
+.PP
+.EX
+agysync config list
+agysync config set language es
+agysync push \-\-prune \-\-dry\-run
+.EE
+.PP
+View the embedded manual page in English or Spanish:
+.PP
+.EX
+agysync man | man \-l \-
+agysync man \-l es | man \-l \-
+.EE
+.SH SEE ALSO
+.BR git (1),
+.BR man (1)

@@ -23,6 +23,7 @@ Comandos:
   export-md       Exporta conversaciones locales a archivos Markdown legibles
   restore-backup  Lista o restaura un respaldo automático pre-sync
   doctor          Verifica dependencias, integridad SQLite, rutas y acceso remoto
+  man             Imprime la página de manual en formato roff (redirige a "man -l -")
   version         Muestra la versión instalada
 
 Opciones globales:
@@ -213,6 +214,10 @@ Ejecuta "agysync config <acción> --help" para ver detalles de cada acción.`,
 	KeyDoctorRemoteOK:      "conexión remota GitHub verificada (%s)",
 	KeyDoctorNoOrigin:      "repo local sin remoto 'origin': %s",
 	KeyDoctorRepoNotCloned: "repo_path aún no clonado: %s (se clonará en el primer push/pull)",
+
+	// man command
+	KeyManUsageHeader: "Uso: agysync man [opciones]\n\nImprime la página de manual agysync(1) embebida en formato roff.",
+	KeyManArgsErr:     "man no acepta argumentos posicionales",
 
 	// internal/safety
 	KeyDaemonActivePID:  "proceso activo con PID %d (%s)",

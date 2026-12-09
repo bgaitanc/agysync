@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	manpages "github.com/bgaitanc/agysync/docs/man"
 	"github.com/bgaitanc/agysync/internal/config"
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/gitrepo"
@@ -121,6 +122,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		return cmdRestoreBackup(opts, subArgs, out, errOut, tr)
 	case "doctor":
 		return cmdDoctor(opts, subArgs, out, errOut, tr)
+	case "man":
+		return cmdMan(opts, subArgs, out, errOut, tr)
 	default:
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIUnknownSubcommand, sub))
 		fmt.Fprintln(errOut)
@@ -1153,6 +1156,19 @@ func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	if hasError {
 		return 1
 	}
+	return 0
+}
+
+func cmdMan(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs, _, tr, done, code := parseSubFlags("man", i18n.KeyManUsageHeader, opts, args, tr, errOut, nil)
+	if done {
+		return code
+	}
+	if len(fs.Args()) != 0 {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyManArgsErr)))
+		return 2
+	}
+	fmt.Fprint(out, manpages.ForLocale(string(tr.Locale())))
 	return 0
 }
 

@@ -1,0 +1,390 @@
+.TH AGYSYNC 1 "2026-12-09" "agysync" "Manual de usuario"
+.SH NOMBRE
+agysync \- respaldo y sincronización multi\-SO de conversaciones de Google Antigravity
+.SH SINOPSIS
+.B agysync
+.RI [ \-c | \-\-config " " \fIruta\fR ]
+.RI [ \-l | \-\-lang " " \fIen|es|auto\fR ]
+.I comando
+.RI [ opciones ]
+.br
+.B agysync
+.RB [ \-h | \-\-help ]
+.RB [ \-v | \-\-version ]
+.SH DESCRIPCIÓN
+.B agysync
+es una herramienta CLI multiplataforma escrita en Go (\fBCGO_ENABLED=0\fR, un solo
+binario estático) para respaldar y sincronizar conversaciones de Google Antigravity,
+proyectos y personalizaciones globales portables entre Linux, Windows y macOS
+usando un repositorio privado de GitHub.
+.PP
+A diferencia de una sincronización directa de carpetas,
+.B agysync
+está diseñado para mantener íntegras las bases SQLite y las rutas entre sistemas:
+.TP
+.B Snapshots consistentes
+Usa SQLite \fBVACUUM INTO\fR seguido de \fBPRAGMA integrity_check\fR durante
+.B push
+sin modificar las bases WAL activas.
+.TP
+.B Fusión estrictamente aditiva
+Nunca sobreescribe \fBconversation_summaries.db\fR como archivo completo.
+En su lugar, fusiona por \fBconversation_id\fR y \fBlast_modified_time\fR,
+actualizando \fBconversations_fts\fR solo para los hilos importados.
+.TP
+.B Traducción portable de rutas y protobufs
+Normaliza URIs específicas de cada SO mediante \fBroots\fR configurables
+(\fBagysync://root/...\fR) y reescribe campos binarios protobuf
+(\fBraw_summary\fR y \fBtrajectory_metadata_blob\fR) validando la estructura
+resultante.
+.TP
+.B Deduplicación de proyectos
+Reutiliza el \fBproject_id\fR local existente cuando el mismo repositorio vive
+en varios sistemas operativos.
+.TP
+.B Guardias de seguridad
+Bloquea
+.B pull
+cuando Antigravity está en ejecución (\fBdaemon/*.json\fR) y crea un respaldo
+automático \fBpre\-sync\fR antes de modificar archivos locales.
+.TP
+.B Archivo legible en Markdown
+Genera transcripciones legibles bajo \fBarchive/\fR en el repositorio de
+sincronización (o de forma independiente con \fBexport\-md\fR).
+.PP
+Nota: El repositorio remoto de sincronización (\fBremote_url\fR) debe ser siempre
+privado, ya que las transcripciones y artefactos de \fBbrain/\fR suelen contener
+fragmentos de código, rutas locales y contexto sensible.
+.SH OPCIONES GLOBALES
+Todos los subcomandos aceptan las opciones globales antes o después del nombre
+del subcomando. Los flags cortos pueden agruparse al estilo POSIX (por ejemplo,
+.B agysync push \-pP
+o
+.BR "agysync pull \-fPr" ).
+.TP
+.BR \-c ", " \-\-config " " \fIruta\fR
+Ruta a \fBconfig.yaml\fR. Tiene prioridad sobre la ruta por defecto del SO y
+\fBAGYSYNC_CONFIG\fR.
+.TP
+.BR \-l ", " \-\-lang " " \fIen|es|auto\fR
+Idioma del CLI para esta ejecución (\fBen\fR, \fBes\fR o \fBauto\fR).
+Tiene prioridad sobre \fBAGYSYNC_LANG\fR y \fBlanguage\fR en \fBconfig.yaml\fR.
+.TP
+.BR \-h ", " \-\-help
+Muestra la ayuda de uso del comando raíz o del subcomando indicado y termina.
+.TP
+.BR \-v ", " \-\-version
+Imprime la versión instalada de \fBagysync\fR, el sistema operativo y la
+arquitectura, y termina.
+.SH COMANDOS
+.SS init
+.B agysync init
+.RI [ opciones ]
+.PP
+Crea un \fBconfig.yaml\fR local detectando las rutas de Antigravity y
+sugiriendo \fBroots\fR a partir de \fBprojects/*.json\fR.
+.TP
+.BR \-r ", " \-\-remote " " \fIurl\fR
+URL del repositorio privado de GitHub.
+.TP
+.BR \-m ", " \-\-machine " " \fInombre\fR
+Nombre identificador para este equipo.
+.TP
+.BR \-p ", " \-\-repo\-path " " \fIruta\fR
+Carpeta local donde se clonará el repositorio de datos.
+.TP
+.BR \-b ", " \-\-branch " " \fIrama\fR
+Rama Git a usar (por defecto \fBmain\fR).
+.TP
+.BR \-a ", " \-\-antigravity\-dir " " \fIruta\fR
+Ruta a \fB~/.gemini/antigravity\fR.
+.TP
+.BR \-d ", " \-\-config\-dir " " \fIruta\fR
+Ruta a \fB~/.gemini/config\fR.
+.TP
+.BR \-y ", " \-\-non\-interactive
+No preguntar por consola; guarda la configuración directamente desde los flags
+y valores por defecto.
+.TP
+.BR \-f ", " \-\-force
+Sobreescribir \fBconfig.yaml\fR si ya existe.
+.SS config
+.B agysync config
+.I acción
+.RI [ argumentos ]
+.PP
+Consulta o modifica ajustes en un \fBconfig.yaml\fR existente usando claves con
+notación de punto.
+.TP
+.B list
+Muestra todos los ajustes efectivos en formato \fBclave=valor\fR.
+.TP
+.BI get " clave"
+Imprime el valor actual de \fIclave\fR.
+.TP
+.BI set " clave valor"
+Valida y guarda un nuevo valor (también acepta \fIclave=valor\fR).
+Cambiar \fBremote_url\fR solo actualiza \fBconfig.yaml\fR y avisa si el remoto
+\fBorigin\fR de Git existente difiere.
+.TP
+.BI unset " clave"
+Elimina una entrada \fBroots.<nombre>\fR, limpia \fBremote_url\fR o restablece
+otras claves a su valor por defecto.
+.TP
+.B help
+Muestra el resumen de uso de las acciones de \fBconfig\fR.
+.SS status
+.B agysync status
+.RI [ opciones ]
+.PP
+Muestra (en solo lectura) si Antigravity está en ejecución, cuántas conversaciones
+están solo en local, solo en el repositorio o más recientes en algún lado,
+personalizaciones o podas pendientes, y cualquier URI sin raíz mapeada.
+.SS push
+.B agysync push
+.RI [ opciones ]
+.PP
+Toma snapshots consistentes (\fBVACUUM INTO\fR), traduce rutas y protobufs,
+actualiza \fBarchive/*.md\fR, exporta proyectos y personalizaciones globales, y
+ejecuta \fBgit commit\fR + \fBgit push\fR. Omite automáticamente las
+conversaciones sin cambios.
+.TP
+.BR \-o ", " \-\-only " " \fIuuid\fR
+Procesa solo una conversación (acepta UUID completo o prefijo único).
+.TP
+.BR \-p ", " \-\-dry\-run
+Muestra qué se exportaría o podaría sin escribir nada.
+.TP
+.BR \-P ", " \-\-prune
+Elimina del repositorio de sincronización conversaciones, archivos \fB.md\fR
+archivados, proyectos, skills, reglas globales y \fBmcp_config.json\fR (si está
+habilitado) borrados localmente, registrando tombstones en \fBdeletions.json\fR.
+Previsualizable con \fB\-\-dry\-run\fR; incompatible con \fB\-\-only\fR.
+.TP
+.BR \-G ", " \-\-no\-git\-push
+Crea un commit local en \fBrepo_path\fR sin ejecutar \fBgit push\fR.
+.TP
+.BR \-t ", " \-\-include\-thinking
+Incluye bloques desplegables \fB<details>\fR de razonamiento en los Markdown
+exportados.
+.TP
+.BR \-f ", " \-\-force
+Re\-exporta conversaciones aunque no hayan cambiado la fecha ni el número de
+pasos.
+.TP
+.BR \-m ", " \-\-message " " \fItexto\fR
+Mensaje de commit Git personalizado.
+.SS pull
+.B agysync pull
+.RI [ opciones ]
+.PP
+Importa de forma aditiva conversaciones nuevas o más recientes (incluyendo
+renombres de título/anotación y cambios de nombre en proyectos preservando
+permisos y rutas locales), además de reglas globales y skills. Falla
+inmediatamente si Antigravity está en ejecución. Crea un respaldo automático
+\fBpre\-sync\fR antes de escribir.
+.TP
+.BR \-o ", " \-\-only " " \fIuuid\fR
+Importa solo una conversación (UUID completo o prefijo único).
+.TP
+.BR \-p ", " \-\-dry\-run
+Muestra qué se importaría, renombraría, deduplicaría o podaría sin modificar
+archivos locales.
+.TP
+.BR \-P ", " \-\-prune
+Propaga a este equipo las eliminaciones registradas en \fBdeletions.json\fR sin
+tocar elementos locales no subidos ni ediciones locales más recientes.
+Incompatible con \fB\-\-only\fR.
+.TP
+.BR \-B ", " \-\-no\-backup
+Omite la creación del respaldo automático \fBpre\-sync\fR.
+.TP
+.BR \-f ", " \-\-force\-overwrite
+Sobreescribe conversaciones locales aunque la versión local tenga un
+\fBlast_modified_time\fR más reciente.
+.TP
+.BR \-r ", " \-\-refresh\-hub\-cache
+Elimina \fBagyhub_summaries_proto.pb\fR (respaldado primero) para que
+Antigravity regenere la caché de su barra lateral desde
+\fBconversation_summaries.db\fR.
+.SS export\-md
+.B agysync export\-md
+.RI [ opciones ]
+.PP
+Exporta conversaciones locales a archivos Markdown legibles sin necesidad de
+repositorio de sincronización ni Git.
+.TP
+.BR \-d ", " \-\-out " " \fIdir\fR
+Carpeta de salida (por defecto \fB./agysync\-markdown\-export\fR).
+.TP
+.BR \-o ", " \-\-only " " \fIuuid\fR
+Exporta solo una conversación (UUID completo o prefijo único).
+.TP
+.BR \-t ", " \-\-include\-thinking
+Incluye bloques \fB<details>\fR de razonamiento en los Markdown exportados.
+.SS restore\-backup
+.B agysync restore\-backup
+.RI [ opciones ]
+.RI [ list | \fItimestamp\fR | latest ]
+.PP
+Lista los respaldos automáticos \fBpre\-sync\fR (por defecto si no se pasa
+argumento o se usa \fBlist\fR) o revierte \fB~/.gemini/antigravity\fR y
+\fBprojects/\fR al estado previo a un \fBpull\fR. Falla si Antigravity está en
+ejecución.
+.TP
+.BR \-k ", " \-\-keep\-created
+Conserva los archivos creados durante ese \fBpull\fR en lugar de eliminarlos al
+restaurar.
+.SS doctor
+.B agysync doctor
+.RI [ opciones ]
+.PP
+Verifica la disponibilidad de \fBgit\fR, la sintaxis de \fBconfig.yaml\fR, el
+estado del daemon de Antigravity, la integridad SQLite
+(\fBPRAGMA integrity_check\fR) de \fBconversation_summaries.db\fR y cada
+\fBconversations/*.db\fR, la cobertura de \fBroots\fR, personalizaciones
+globales y la conectividad al remoto de GitHub.
+.SS man
+.B agysync man
+.RI [ opciones ]
+.PP
+Imprime la página de manual
+.BR agysync (1)
+embebida en formato roff por salida estándar, respetando \fB\-l, \-\-lang\fR y
+\fBAGYSYNC_LANG\fR (no requiere \fBconfig.yaml\fR).
+Redirige a \fBman \-l \-\fR para verla de forma interactiva.
+.SS version
+.B agysync version
+.PP
+Imprime la versión del binario, el sistema operativo y la arquitectura.
+.SS help
+.B agysync help
+.PP
+Imprime el resumen de uso del CLI raíz.
+.SH CONFIGURACIÓN
+Cada equipo guarda su propio \fBconfig.yaml\fR local fuera del repositorio
+sincronizado. La regla de oro de \fBroots\fR es que los nombres de clave
+(\fBprojects\fR, \fBwork\fR, \fBhome\fR, etc.) deben coincidir en todas tus
+máquinas mientras sus valores apuntan a la ruta real en cada SO; \fBagysync\fR
+aplica coincidencia por prefijo más largo.
+.PP
+Ejemplo de \fBconfig.yaml\fR:
+.PP
+.EX
+machine_name: linux\-workstation
+language: auto
+gemini_dir: /home/user/.gemini
+antigravity_dir: /home/user/.gemini/antigravity
+config_dir: /home/user/.gemini/config
+repo_path: /home/user/.local/share/agysync/data
+remote_url: git@github.com:<your\-username>/antigravity\-sync\-data.git
+branch: main
+backup_dir: /home/user/.gemini/antigravity\-pre\-sync\-backups
+roots:
+  projects: /home/user/projects
+  work: /home/user/work
+  home: /home/user
+sync:
+  include_step_outputs: false
+  include_thinking_in_md: false
+  max_file_size_mb: 40
+  keep_pre_sync_backups: 10
+  include_global_rules: true
+  include_global_skills: true
+  include_plugins_manifest: true
+  include_mcp_config: false
+.EE
+.SH ENTORNO
+.TP
+.B AGYSYNC_CONFIG
+Sobreescribe la ruta por defecto a \fBconfig.yaml\fR (superado por
+\fB\-c, \-\-config\fR).
+.TP
+.B AGYSYNC_LANG
+Sobreescribe el idioma configurado del CLI (\fBen\fR, \fBes\fR, \fBauto\fR;
+superado por \fB\-l, \-\-lang\fR).
+.TP
+.B XDG_CONFIG_HOME
+Directorio base de configuración de usuario en Linux (por defecto \fB~/.config\fR).
+.TP
+.B APPDATA
+Directorio base de \fBconfig.yaml\fR en Windows.
+.TP
+.B LOCALAPPDATA
+Directorio base por defecto del clon local del repositorio de datos en Windows.
+.TP
+.BR LC_ALL ", " LC_MESSAGES ", " LANG ", " LANGUAGE
+Variables de locale POSIX consultadas en orden cuando la resolución de idioma
+es \fBauto\fR.
+.SH ARCHIVOS
+.TP
+.B ~/.config/agysync/config.yaml
+Archivo de configuración por defecto en Linux (respeta \fB$XDG_CONFIG_HOME\fR).
+.TP
+.B %APPDATA%\eagysync\econfig.yaml
+Archivo de configuración por defecto en Windows.
+.TP
+.B ~/Library/Application Support/agysync/config.yaml
+Archivo de configuración por defecto en macOS.
+.TP
+.B ~/.gemini/antigravity
+Directorio de datos de Antigravity por defecto (\fBconversation_summaries.db\fR,
+\fBconversations/*.db\fR, \fBannotations/*.pbtxt\fR, \fBbrain/\fR, \fBdaemon/\fR).
+.TP
+.B ~/.gemini/config
+Directorio de configuración de Antigravity por defecto (\fBprojects/*.json\fR,
+\fBskills/\fR, \fBmcp_config.json\fR).
+.TP
+.BR ~/.gemini/GEMINI.md ", " ~/.gemini/AGENTS.md
+Instrucciones globales portables sincronizadas de forma aditiva cuando
+\fBsync.include_global_rules\fR está activado.
+.TP
+.B ~/.gemini/antigravity\-pre\-sync\-backups
+Directorio por defecto para respaldos automáticos \fBpre\-sync\fR creados antes
+de \fBpull\fR.
+.SH CÓDIGOS DE SALIDA
+.TP
+.B 0
+Ejecución exitosa (incluyendo \fB\-\-help\fR y \fB\-\-version\fR).
+.TP
+.B 1
+Error de ejecución, configuración, Git, integridad SQLite o sincronización
+(incluyendo errores reportados por \fBdoctor\fR o \fBpull\fR abortado con
+Antigravity abierto).
+.TP
+.B 2
+Error de uso del CLI (subcomando desconocido, flag inválido o argumentos
+inválidos).
+.SH EJEMPLOS
+Configuración inicial y primer respaldo:
+.PP
+.EX
+agysync init
+agysync doctor
+agysync push
+.EE
+.PP
+Previsualizar e importar en otro equipo (con Antigravity cerrado):
+.PP
+.EX
+agysync pull \-\-dry\-run
+agysync pull
+.EE
+.PP
+Consultar o modificar ajustes y podar elementos borrados con seguridad:
+.PP
+.EX
+agysync config list
+agysync config set language es
+agysync push \-\-prune \-\-dry\-run
+.EE
+.PP
+Ver la página de manual embebida en inglés o español:
+.PP
+.EX
+agysync man | man \-l \-
+agysync man \-l es | man \-l \-
+.EE
+.SH VÉASE TAMBIÉN
+.BR git (1),
+.BR man (1)

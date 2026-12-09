@@ -23,6 +23,7 @@ Commands:
   export-md       Export local conversations to readable Markdown files
   restore-backup  List or restore an automatic pre-sync backup
   doctor          Verify dependencies, SQLite integrity, path roots, and remote access
+  man             Print the manual page in roff format (pipe to "man -l -")
   version         Print the installed version
 
 Global options:
@@ -213,6 +214,10 @@ Run "agysync config <action> --help" for action-specific details.`,
 	KeyDoctorRemoteOK:      "GitHub remote connection verified (%s)",
 	KeyDoctorNoOrigin:      "local repo has no 'origin' remote: %s",
 	KeyDoctorRepoNotCloned: "repo_path not cloned yet: %s (will be cloned on first push/pull)",
+
+	// man command
+	KeyManUsageHeader: "Usage: agysync man [options]\n\nPrint the embedded agysync(1) manual page in roff format.",
+	KeyManArgsErr:     "man does not accept positional arguments",
 
 	// internal/safety
 	KeyDaemonActivePID:  "active process with PID %d (%s)",

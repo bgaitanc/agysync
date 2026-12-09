@@ -178,6 +178,10 @@ const (
 	KeyDoctorNoOrigin        Key = "doctor.no_origin"
 	KeyDoctorRepoNotCloned   Key = "doctor.repo_not_cloned"
 
+	// man command
+	KeyManUsageHeader Key = "man.usage_header"
+	KeyManArgsErr     Key = "man.args_err"
+
 	// internal/safety
 	KeyDaemonActivePID       Key = "daemon.active_pid"
 	KeyDaemonActivePort      Key = "daemon.active_port"
