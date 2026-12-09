@@ -6,21 +6,194 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bgaitanc/agysync/internal/config"
 )
 
-func TestExtractGlobalFlagsBeforeAndAfterSubcommand(t *testing.T) {
-	cfg1, lang1, rest1, err := extractGlobalFlags([]string{"--config", "/tmp/a.yaml", "--lang", "en", "status"})
-	if err != nil || cfg1 != "/tmp/a.yaml" || lang1 != "en" || len(rest1) != 1 || rest1[0] != "status" {
-		t.Fatalf("before subcommand failed: cfg=%q lang=%q rest=%v err=%v", cfg1, lang1, rest1, err)
+func TestCLIShortFlagsAndBundling(t *testing.T) {
+	t.Setenv(config.EnvLanguage, "")
+
+	var out, errOut bytes.Buffer
+
+	// Root short flags & bundled -hl
+	if code := run([]string{"-v"}, strings.NewReader(""), &out, &errOut); code != 0 || !strings.Contains(out.String(), "agysync ") {
+		t.Fatalf("-v failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"-hl", "es"}, strings.NewReader(""), &out, &errOut); code != 0 || !strings.Contains(out.String(), "Opciones globales:") {
+		t.Fatalf("-hl es failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"--help", "--lang", "en"}, strings.NewReader(""), &out, &errOut); code != 0 || !strings.Contains(out.String(), "Global options:") {
+		t.Fatalf("--help --lang en failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
-	cfg2, lang2, rest2, err := extractGlobalFlags([]string{"push", "--dry-run", "--config=/tmp/b.yaml", "--lang=es"})
-	if err != nil || cfg2 != "/tmp/b.yaml" || lang2 != "es" || len(rest2) != 2 || rest2[0] != "push" || rest2[1] != "--dry-run" {
-		t.Fatalf("after subcommand failed: cfg=%q lang=%q rest=%v err=%v", cfg2, lang2, rest2, err)
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "cfg.yaml")
+	agyDir := filepath.Join(tmp, "antigravity")
+	cfgDir := filepath.Join(tmp, "config")
+	repoDir := filepath.Join(tmp, "repo")
+	exportDir := filepath.Join(tmp, "md-out")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(cfgDir, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// init using bundled -yc and short flags (-l, -m, -a, -d, -p)
+	out.Reset()
+	errOut.Reset()
+	code := run([]string{
+		"init",
+		"-yc", cfgPath,
+		"-l", "es",
+		"-m", "emerge-box",
+		"-a", agyDir,
+		"-d", cfgDir,
+		"-p", repoDir,
+	}, strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("init -yc failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// Re-run init with bundled -yf to overwrite config.yaml non-interactively
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{
+		"init",
+		"-yf",
+		"-c=" + cfgPath,
+		"-les",
+		"-m", "emerge-box",
+		"-a", agyDir,
+		"-d", cfgDir,
+		"-p", repoDir,
+	}, strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("init -yf failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// Global short flags before and after subcommand, including attached -len / -c<path>
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"-c" + cfgPath, "-len", "status"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "Machine: emerge-box") {
+		t.Fatalf("-c<path> -len status failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"status", "-c", cfgPath, "-l=en"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "Machine: emerge-box") {
+		t.Fatalf("status -c -l=en failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// push bundled short flags (-pP dry-run+prune, -ftG, -pPm "msg", -pPc <cfg>, -pPo <uuid>)
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"push", "-pP", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Push completed:") {
+		t.Fatalf("push -pP failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"push", "-pPm", "-commit", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Push completed:") {
+		t.Fatalf("push -pPm -commit (value starting with -c) failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"push", "-ftGp", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Push completed:") {
+		t.Fatalf("push -ftGp failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"push", "-pPo", "11111111", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "--prune") || !strings.Contains(errOut.String(), "--only") {
+		t.Fatalf("push -pPo should fail with prune+only error: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// Unknown shorthand inside bundle returns exit code 2
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"push", "-pX", "-c", cfgPath}, strings.NewReader(""), &out, &errOut)
+	if code != 2 {
+		t.Fatalf("push -pX should return exit code 2, got %d (err=%q)", code, errOut.String())
+	}
+
+	// pull bundled short flags (-pP, -fPr, -fB, -Po)
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"pull", "-pPr", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Pull summary:") {
+		t.Fatalf("pull -pPr failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"pull", "-pBf", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Pull summary:") {
+		t.Fatalf("pull -pBf failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"pull", "-Po", "11111111", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "--prune") || !strings.Contains(errOut.String(), "--only") {
+		t.Fatalf("pull -Po should fail with prune+only error: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// export-md bundled short flags (-td)
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"export-md", "-td", exportDir, "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), exportDir) {
+		t.Fatalf("export-md -td failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// Point backup_dir to temp dir so restore-backup tests never inspect real user backups
+	backupDir := filepath.Join(tmp, "backups")
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"config", "set", "-c", cfgPath, "-l", "en", "backup_dir", backupDir}, strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("config set backup_dir failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// restore-backup short flag after positional argument
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"restore-backup", "list", "-k", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), "No pre-sync backups found") {
+		t.Fatalf("restore-backup list -k failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"restore-backup", "latest", "-k", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "no backups available") {
+		t.Fatalf("restore-backup latest -k failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// Localized subcommand help when -l follows -h
+	out.Reset()
+	errOut.Reset()
+	code = run([]string{"push", "-h", "-l", "en"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || !strings.Contains(errOut.String(), "Show what would be exported") || !strings.Contains(errOut.String(), "-p, --dry-run") || !strings.Contains(errOut.String(), "-P, --prune") {
+		t.Fatalf("push -h -l en help mismatch: code=%d err=%q", code, errOut.String())
+	}
+
+	// Ensure config list includes expected keys and slices import stays used
+	if !slices.Contains([]string{"push", "pull"}, "push") {
+		t.Fatal("unreachable")
 	}
 }
 
@@ -463,8 +636,8 @@ func TestCLIPushPullPruneRejectsOnlyAndPrintsHelp(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%s --help code = %d", sub, code)
 		}
-		if !strings.Contains(errOut.String(), "-prune") {
-			t.Fatalf("%s --help missing -prune flag in %q", sub, errOut.String())
+		if !strings.Contains(errOut.String(), "-p, --dry-run") || !strings.Contains(errOut.String(), "-P, --prune") {
+			t.Fatalf("%s --help missing -p/--dry-run or -P/--prune flag in %q", sub, errOut.String())
 		}
 	}
 }

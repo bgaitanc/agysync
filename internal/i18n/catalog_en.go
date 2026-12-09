@@ -2,15 +2,17 @@ package i18n
 
 var catalogEn = map[Key]string{
 	// CLI general & global flags
-	KeyCLIErrorPrefix:        "Error: %v",
-	KeyCLIConfigRequiresPath: "--config requires a path",
-	KeyCLILangRequiresValue:  "--lang requires a language code (en, es, auto)",
-	KeyCLIUnsupportedLang:    "unsupported language %q (supported: en, es, auto)",
-	KeyCLIUnknownSubcommand:  "Unknown subcommand: %q",
+	KeyCLIErrorPrefix:       "Error: %v",
+	KeyCLIFlagConfig:        "Path to config.yaml",
+	KeyCLIFlagLang:          "CLI language (en, es, auto)",
+	KeyCLIFlagHelp:          "Show help for this command",
+	KeyCLIFlagVersion:       "Print the installed version",
+	KeyCLIUnsupportedLang:   "unsupported language %q (supported: en, es, auto)",
+	KeyCLIUnknownSubcommand: "Unknown subcommand: %q",
 	KeyCLIUsage: `agysync — Cross-OS backup and sync for Antigravity conversations
 
 Usage:
-  agysync [--config <path>] [--lang <en|es|auto>] <command> [options]
+  agysync [-c|--config <path>] [-l|--lang <en|es|auto>] <command> [options]
 
 Commands:
   init            Create local config.yaml by detecting Antigravity paths and projects
@@ -23,6 +25,13 @@ Commands:
   doctor          Verify dependencies, SQLite integrity, path roots, and remote access
   version         Print the installed version
 
+Global options:
+  -c, --config <path>          Path to config.yaml
+  -l, --lang <en|es|auto>      CLI language (en, es, auto)
+  -h, --help                   Show help for this command
+  -v, --version                Print the installed version
+
+Short flags can be bundled in POSIX style (e.g. "agysync push -pP", "agysync pull -fPr").
 Run "agysync <command> --help" to see options for a specific command.
 `,
 	KeyCLIRunInitFirst:  "Run 'agysync init' first to create the local configuration",

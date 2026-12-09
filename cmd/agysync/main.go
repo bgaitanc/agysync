@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
+
+	"github.com/spf13/pflag"
 
 	"github.com/bgaitanc/agysync/internal/config"
 	"github.com/bgaitanc/agysync/internal/customizations"
@@ -25,21 +26,19 @@ import (
 
 var version = "dev"
 
-var (
-	errConfigRequiresPath = errors.New("config flag requires a path")
-	errLangRequiresValue  = errors.New("lang flag requires a value")
-)
+type globalOpts struct {
+	cfgPath string
+	lang    string
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, in io.Reader, out, errOut io.Writer) int {
-	cfgPathOverride, langFlag, rest, flagErr := extractGlobalFlags(args)
-
-	peekPath := cfgPathOverride
+func resolveTranslator(cfgPath, langFlag string) (tr *i18n.Translator, fallbackTr *i18n.Translator, err error) {
+	peekPath := cfgPath
 	if peekPath == "" {
-		if p, err := config.DefaultConfigPath(); err == nil {
+		if p, pErr := config.DefaultConfigPath(); pErr == nil {
 			peekPath = p
 		}
 	}
@@ -49,60 +48,79 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	}
 
 	fallbackLoc, _ := i18n.Resolve("", os.Getenv(config.EnvLanguage), peekLang)
-	fallbackTr := i18n.New(fallbackLoc)
-
-	if flagErr != nil {
-		var msg string
-		switch {
-		case errors.Is(flagErr, errConfigRequiresPath):
-			msg = fallbackTr.T(i18n.KeyCLIConfigRequiresPath)
-		case errors.Is(flagErr, errLangRequiresValue):
-			msg = fallbackTr.T(i18n.KeyCLILangRequiresValue)
-		default:
-			msg = flagErr.Error()
-		}
-		fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, msg))
-		return 2
-	}
+	fallbackTr = i18n.New(fallbackLoc)
 
 	locale, langErr := i18n.Resolve(langFlag, os.Getenv(config.EnvLanguage), peekLang)
 	if langErr != nil {
-		fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, langFlag)))
+		return nil, fallbackTr, langErr
+	}
+	return i18n.New(locale), fallbackTr, nil
+}
+
+func run(args []string, in io.Reader, out, errOut io.Writer) int {
+	rootFS := pflag.NewFlagSet("agysync", pflag.ContinueOnError)
+	rootFS.SetInterspersed(false)
+	rootFS.SetOutput(io.Discard)
+	rootFS.Usage = func() {}
+	cfgFlag := rootFS.StringP("config", "c", "", "")
+	langFlag := rootFS.StringP("lang", "l", "", "")
+	helpFlag := rootFS.BoolP("help", "h", false, "")
+	verFlag := rootFS.BoolP("version", "v", false, "")
+
+	if err := rootFS.Parse(args); err != nil {
+		_, fallbackTr, _ := resolveTranslator(*cfgFlag, "")
+		fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, err))
 		return 2
 	}
-	tr := i18n.New(locale)
 
+	tr, fallbackTr, langErr := resolveTranslator(*cfgFlag, *langFlag)
+	if langErr != nil {
+		fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, *langFlag)))
+		return 2
+	}
+
+	if *helpFlag {
+		printUsage(out, tr)
+		return 0
+	}
+	if *verFlag {
+		fmt.Fprintf(out, "agysync %s (%s/%s)\n", effectiveVersion(), runtime.GOOS, runtime.GOARCH)
+		return 0
+	}
+
+	rest := rootFS.Args()
 	if len(rest) == 0 {
 		printUsage(out, tr)
 		return 0
 	}
 
+	opts := globalOpts{cfgPath: *cfgFlag, lang: *langFlag}
 	sub := rest[0]
 	subArgs := rest[1:]
 
 	switch sub {
-	case "-h", "--help", "help":
+	case "help":
 		printUsage(out, tr)
 		return 0
-	case "version", "--version", "-v":
+	case "version":
 		fmt.Fprintf(out, "agysync %s (%s/%s)\n", effectiveVersion(), runtime.GOOS, runtime.GOARCH)
 		return 0
 	case "init":
-		return cmdInit(cfgPathOverride, langFlag, subArgs, in, out, errOut, tr)
+		return cmdInit(opts, subArgs, in, out, errOut, tr)
 	case "config":
-		return cmdConfig(cfgPathOverride, langFlag, subArgs, out, errOut, tr)
+		return cmdConfig(opts, subArgs, out, errOut, tr)
 	case "status":
-		return cmdStatus(cfgPathOverride, subArgs, out, errOut, tr)
+		return cmdStatus(opts, subArgs, out, errOut, tr)
 	case "push":
-		return cmdPush(cfgPathOverride, subArgs, out, errOut, tr)
+		return cmdPush(opts, subArgs, out, errOut, tr)
 	case "pull":
-		return cmdPull(cfgPathOverride, subArgs, out, errOut, tr)
+		return cmdPull(opts, subArgs, out, errOut, tr)
 	case "export-md":
-		return cmdExportMD(cfgPathOverride, subArgs, out, errOut, tr)
+		return cmdExportMD(opts, subArgs, out, errOut, tr)
 	case "restore-backup":
-		return cmdRestoreBackup(cfgPathOverride, subArgs, out, errOut, tr)
+		return cmdRestoreBackup(opts, subArgs, out, errOut, tr)
 	case "doctor":
-		return cmdDoctor(cfgPathOverride, subArgs, out, errOut, tr)
+		return cmdDoctor(opts, subArgs, out, errOut, tr)
 	default:
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIUnknownSubcommand, sub))
 		fmt.Fprintln(errOut)
@@ -150,70 +168,80 @@ func resolveVersion(ldflagsVersion string, info *debug.BuildInfo) string {
 	return "dev"
 }
 
-func newFlagSet(name string, headerKey i18n.Key, tr *i18n.Translator, errOut io.Writer) *flag.FlagSet {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	fs.Usage = func() {
-		fmt.Fprintln(errOut, tr.T(headerKey))
+type subFlagContext struct {
+	fs       *pflag.FlagSet
+	cfgFlag  *string
+	langFlag *string
+	helpFlag *bool
+}
+
+func newSubFlagSet(name string, tr *i18n.Translator, register func(fs *pflag.FlagSet, tr *i18n.Translator)) *subFlagContext {
+	fs := pflag.NewFlagSet(name, pflag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.SortFlags = false
+	fs.Usage = func() {}
+	ctx := &subFlagContext{fs: fs}
+	if register != nil {
+		register(fs, tr)
+	}
+	ctx.cfgFlag = fs.StringP("config", "c", "", tr.T(i18n.KeyCLIFlagConfig))
+	ctx.langFlag = fs.StringP("lang", "l", "", tr.T(i18n.KeyCLIFlagLang))
+	ctx.helpFlag = fs.BoolP("help", "h", false, tr.T(i18n.KeyCLIFlagHelp))
+	return ctx
+}
+
+func printSubUsage(fs *pflag.FlagSet, headerKey i18n.Key, tr *i18n.Translator, w io.Writer) {
+	fmt.Fprintln(w, tr.T(headerKey))
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, tr.T(i18n.KeyCLIOptionsHeader))
+	fmt.Fprint(w, fs.FlagUsages())
+}
+
+func parseSubFlags(
+	name string,
+	headerKey i18n.Key,
+	opts globalOpts,
+	args []string,
+	tr *i18n.Translator,
+	errOut io.Writer,
+	register func(fs *pflag.FlagSet, tr *i18n.Translator),
+) (fs *pflag.FlagSet, outOpts globalOpts, outTr *i18n.Translator, done bool, code int) {
+	ctx := newSubFlagSet(name, tr, register)
+	outOpts = opts
+	outTr = tr
+
+	if err := ctx.fs.Parse(args); err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		fmt.Fprintln(errOut)
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIOptionsHeader))
-		fs.PrintDefaults()
+		printSubUsage(ctx.fs, headerKey, tr, errOut)
+		return ctx.fs, outOpts, outTr, true, 2
 	}
-	return fs
-}
 
-func parseFlags(fs *flag.FlagSet, args []string) (done bool, code int) {
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return true, 0
-		}
-		return true, 2
+	if ctx.fs.Changed("config") {
+		outOpts.cfgPath = *ctx.cfgFlag
 	}
-	return false, 0
-}
+	if ctx.fs.Changed("lang") {
+		outOpts.lang = *ctx.langFlag
+	}
+	if ctx.fs.Changed("config") || ctx.fs.Changed("lang") {
+		resolved, fallbackTr, langErr := resolveTranslator(outOpts.cfgPath, outOpts.lang)
+		if langErr != nil {
+			fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, outOpts.lang)))
+			return ctx.fs, outOpts, outTr, true, 2
+		}
+		outTr = resolved
+	}
 
-func extractGlobalFlags(args []string) (cfgPath string, lang string, rest []string, err error) {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			rest = append(rest, args[i:]...)
-			break
+	if *ctx.helpFlag {
+		helpFS := ctx.fs
+		if outTr.Locale() != tr.Locale() {
+			helpFS = newSubFlagSet(name, outTr, register).fs
 		}
-		if a == "--config" || a == "-config" {
-			if i+1 >= len(args) {
-				return "", "", nil, errConfigRequiresPath
-			}
-			cfgPath = args[i+1]
-			i++
-			continue
-		}
-		if strings.HasPrefix(a, "--config=") {
-			cfgPath = strings.TrimPrefix(a, "--config=")
-			continue
-		}
-		if strings.HasPrefix(a, "-config=") {
-			cfgPath = strings.TrimPrefix(a, "-config=")
-			continue
-		}
-		if a == "--lang" || a == "-lang" {
-			if i+1 >= len(args) {
-				return "", "", nil, errLangRequiresValue
-			}
-			lang = args[i+1]
-			i++
-			continue
-		}
-		if strings.HasPrefix(a, "--lang=") {
-			lang = strings.TrimPrefix(a, "--lang=")
-			continue
-		}
-		if strings.HasPrefix(a, "-lang=") {
-			lang = strings.TrimPrefix(a, "-lang=")
-			continue
-		}
-		rest = append(rest, a)
+		printSubUsage(helpFS, headerKey, outTr, errOut)
+		return ctx.fs, outOpts, outTr, true, 0
 	}
-	return cfgPath, lang, rest, nil
+
+	return ctx.fs, outOpts, outTr, false, 0
 }
 
 func resolveAndLoadConfig(cfgOverride string, tr *i18n.Translator) (*config.Config, string, error) {
@@ -232,21 +260,24 @@ func resolveAndLoadConfig(cfgOverride string, tr *i18n.Translator) (*config.Conf
 	return cfg, p, nil
 }
 
-func cmdInit(cfgOverride, langFlag string, args []string, in io.Reader, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("init", i18n.KeyInitUsageHeader, tr, errOut)
-	remote := fs.String("remote", "", tr.T(i18n.KeyInitFlagRemote))
-	machine := fs.String("machine", "", tr.T(i18n.KeyInitFlagMachine))
-	repoPath := fs.String("repo-path", "", tr.T(i18n.KeyInitFlagRepoPath))
-	branch := fs.String("branch", "", tr.T(i18n.KeyInitFlagBranch))
-	agyDir := fs.String("antigravity-dir", "", tr.T(i18n.KeyInitFlagAgyDir))
-	cfgDir := fs.String("config-dir", "", tr.T(i18n.KeyInitFlagCfgDir))
-	nonInteractive := fs.Bool("non-interactive", false, tr.T(i18n.KeyInitFlagNonInteractive))
-	force := fs.Bool("force", false, tr.T(i18n.KeyInitFlagForce))
-	if done, code := parseFlags(fs, args); done {
+func cmdInit(opts globalOpts, args []string, in io.Reader, out, errOut io.Writer, tr *i18n.Translator) int {
+	var remote, machine, repoPath, branch, agyDir, cfgDir *string
+	var nonInteractive, force *bool
+	_, opts, tr, done, code := parseSubFlags("init", i18n.KeyInitUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		remote = fs.StringP("remote", "r", "", tr.T(i18n.KeyInitFlagRemote))
+		machine = fs.StringP("machine", "m", "", tr.T(i18n.KeyInitFlagMachine))
+		repoPath = fs.StringP("repo-path", "p", "", tr.T(i18n.KeyInitFlagRepoPath))
+		branch = fs.StringP("branch", "b", "", tr.T(i18n.KeyInitFlagBranch))
+		agyDir = fs.StringP("antigravity-dir", "a", "", tr.T(i18n.KeyInitFlagAgyDir))
+		cfgDir = fs.StringP("config-dir", "d", "", tr.T(i18n.KeyInitFlagCfgDir))
+		nonInteractive = fs.BoolP("non-interactive", "y", false, tr.T(i18n.KeyInitFlagNonInteractive))
+		force = fs.BoolP("force", "f", false, tr.T(i18n.KeyInitFlagForce))
+	})
+	if done {
 		return code
 	}
 
-	cfgPath := cfgOverride
+	cfgPath := opts.cfgPath
 	if cfgPath == "" {
 		var err error
 		cfgPath, err = config.DefaultConfigPath()
@@ -268,8 +299,8 @@ func cmdInit(cfgOverride, langFlag string, args []string, in io.Reader, out, err
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
 	}
-	if strings.TrimSpace(langFlag) != "" {
-		if normLoc, ok := i18n.Normalize(langFlag); ok {
+	if strings.TrimSpace(opts.lang) != "" {
+		if normLoc, ok := i18n.Normalize(opts.lang); ok {
 			cfg.Language = string(normLoc)
 		}
 	}
@@ -361,23 +392,53 @@ func cmdInit(cfgOverride, langFlag string, args []string, in io.Reader, out, err
 	return 0
 }
 
-func cmdConfig(cfgOverride, langFlag string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+func cmdConfig(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := pflag.NewFlagSet("config", pflag.ContinueOnError)
+	fs.SetInterspersed(false)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	cfgFlag := fs.StringP("config", "c", "", "")
+	langFlag := fs.StringP("lang", "l", "", "")
+	helpFlag := fs.BoolP("help", "h", false, "")
+
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyConfigUsageHeader))
+		return 2
+	}
+	if fs.Changed("config") {
+		opts.cfgPath = *cfgFlag
+	}
+	if fs.Changed("lang") {
+		opts.lang = *langFlag
+	}
+	if fs.Changed("config") || fs.Changed("lang") {
+		resolved, fallbackTr, langErr := resolveTranslator(opts.cfgPath, opts.lang)
+		if langErr != nil {
+			fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, opts.lang)))
+			return 2
+		}
+		tr = resolved
+	}
+
+	rest := fs.Args()
+	if *helpFlag || len(rest) == 0 || rest[0] == "help" {
 		fmt.Fprintln(out, tr.T(i18n.KeyConfigUsageHeader))
 		return 0
 	}
 
-	action := args[0]
-	actionArgs := args[1:]
+	action := rest[0]
+	actionArgs := rest[1:]
 	switch action {
 	case "list":
-		return cmdConfigList(cfgOverride, actionArgs, out, errOut, tr)
+		return cmdConfigList(opts, actionArgs, out, errOut, tr)
 	case "get":
-		return cmdConfigGet(cfgOverride, actionArgs, out, errOut, tr)
+		return cmdConfigGet(opts, actionArgs, out, errOut, tr)
 	case "set":
-		return cmdConfigSet(cfgOverride, langFlag, actionArgs, out, errOut, tr)
+		return cmdConfigSet(opts, actionArgs, out, errOut, tr)
 	case "unset":
-		return cmdConfigUnset(cfgOverride, langFlag, actionArgs, out, errOut, tr)
+		return cmdConfigUnset(opts, actionArgs, out, errOut, tr)
 	default:
 		fmt.Fprintln(errOut, tr.T(i18n.KeyConfigUnknownAction, action))
 		fmt.Fprintln(errOut)
@@ -386,9 +447,9 @@ func cmdConfig(cfgOverride, langFlag string, args []string, out, errOut io.Write
 	}
 }
 
-func cmdConfigList(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("config list", i18n.KeyConfigListUsageHeader, tr, errOut)
-	if done, code := parseFlags(fs, args); done {
+func cmdConfigList(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs, opts, tr, done, code := parseSubFlags("config list", i18n.KeyConfigListUsageHeader, opts, args, tr, errOut, nil)
+	if done {
 		return code
 	}
 	if len(fs.Args()) != 0 {
@@ -396,7 +457,7 @@ func cmdConfigList(cfgOverride string, args []string, out, errOut io.Writer, tr 
 		return 2
 	}
 
-	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
@@ -408,9 +469,9 @@ func cmdConfigList(cfgOverride string, args []string, out, errOut io.Writer, tr 
 	return 0
 }
 
-func cmdConfigGet(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("config get", i18n.KeyConfigGetUsageHeader, tr, errOut)
-	if done, code := parseFlags(fs, args); done {
+func cmdConfigGet(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs, opts, tr, done, code := parseSubFlags("config get", i18n.KeyConfigGetUsageHeader, opts, args, tr, errOut, nil)
+	if done {
 		return code
 	}
 	pos := fs.Args()
@@ -420,7 +481,7 @@ func cmdConfigGet(cfgOverride string, args []string, out, errOut io.Writer, tr *
 	}
 
 	key := strings.TrimSpace(pos[0])
-	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
@@ -435,9 +496,9 @@ func cmdConfigGet(cfgOverride string, args []string, out, errOut io.Writer, tr *
 	return 0
 }
 
-func cmdConfigSet(cfgOverride, langFlag string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("config set", i18n.KeyConfigSetUsageHeader, tr, errOut)
-	if done, code := parseFlags(fs, args); done {
+func cmdConfigSet(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs, opts, tr, done, code := parseSubFlags("config set", i18n.KeyConfigSetUsageHeader, opts, args, tr, errOut, nil)
+	if done {
 		return code
 	}
 	pos := fs.Args()
@@ -458,7 +519,7 @@ func cmdConfigSet(cfgOverride, langFlag string, args []string, out, errOut io.Wr
 	}
 
 	key = strings.TrimSpace(key)
-	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride, tr)
+	cfg, cfgPath, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
@@ -474,7 +535,7 @@ func cmdConfigSet(cfgOverride, langFlag string, args []string, out, errOut io.Wr
 		return 1
 	}
 
-	if key == "language" && strings.TrimSpace(langFlag) == "" && strings.TrimSpace(os.Getenv(config.EnvLanguage)) == "" {
+	if key == "language" && strings.TrimSpace(opts.lang) == "" && strings.TrimSpace(os.Getenv(config.EnvLanguage)) == "" {
 		if loc, err := i18n.Resolve("", "", cfg.Language); err == nil {
 			tr = i18n.New(loc)
 		}
@@ -487,9 +548,9 @@ func cmdConfigSet(cfgOverride, langFlag string, args []string, out, errOut io.Wr
 	return 0
 }
 
-func cmdConfigUnset(cfgOverride, langFlag string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("config unset", i18n.KeyConfigUnsetUsageHeader, tr, errOut)
-	if done, code := parseFlags(fs, args); done {
+func cmdConfigUnset(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs, opts, tr, done, code := parseSubFlags("config unset", i18n.KeyConfigUnsetUsageHeader, opts, args, tr, errOut, nil)
+	if done {
 		return code
 	}
 	pos := fs.Args()
@@ -499,7 +560,7 @@ func cmdConfigUnset(cfgOverride, langFlag string, args []string, out, errOut io.
 	}
 
 	key := strings.TrimSpace(pos[0])
-	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride, tr)
+	cfg, cfgPath, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
@@ -515,7 +576,7 @@ func cmdConfigUnset(cfgOverride, langFlag string, args []string, out, errOut io.
 		return 1
 	}
 
-	if key == "language" && strings.TrimSpace(langFlag) == "" && strings.TrimSpace(os.Getenv(config.EnvLanguage)) == "" {
+	if key == "language" && strings.TrimSpace(opts.lang) == "" && strings.TrimSpace(os.Getenv(config.EnvLanguage)) == "" {
 		if loc, err := i18n.Resolve("", "", cfg.Language); err == nil {
 			tr = i18n.New(loc)
 		}
@@ -567,13 +628,13 @@ func formatConfigKeyError(err error, key string, tr *i18n.Translator) string {
 	}
 }
 
-func cmdStatus(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("status", i18n.KeyStatusUsageHeader, tr, errOut)
-	if done, code := parseFlags(fs, args); done {
+func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	_, opts, tr, done, code := parseSubFlags("status", i18n.KeyStatusUsageHeader, opts, args, tr, errOut, nil)
+	if done {
 		return code
 	}
 
-	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride, tr)
+	cfg, cfgPath, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
@@ -630,20 +691,23 @@ func cmdStatus(cfgOverride string, args []string, out, errOut io.Writer, tr *i18
 	return 0
 }
 
-func cmdPush(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("push", i18n.KeyPushUsageHeader, tr, errOut)
-	only := fs.String("only", "", tr.T(i18n.KeyPushFlagOnly))
-	dryRun := fs.Bool("dry-run", false, tr.T(i18n.KeyPushFlagDryRun))
-	noGitPush := fs.Bool("no-git-push", false, tr.T(i18n.KeyPushFlagNoGitPush))
-	includeThinking := fs.Bool("include-thinking", false, tr.T(i18n.KeyPushFlagIncThinking))
-	force := fs.Bool("force", false, tr.T(i18n.KeyPushFlagForce))
-	prune := fs.Bool("prune", false, tr.T(i18n.KeyPushFlagPrune))
-	msg := fs.String("message", "", tr.T(i18n.KeyPushFlagMessage))
-	if done, code := parseFlags(fs, args); done {
+func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	var only, msg *string
+	var dryRun, noGitPush, includeThinking, force, prune *bool
+	_, opts, tr, done, code := parseSubFlags("push", i18n.KeyPushUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		only = fs.StringP("only", "o", "", tr.T(i18n.KeyPushFlagOnly))
+		dryRun = fs.BoolP("dry-run", "p", false, tr.T(i18n.KeyPushFlagDryRun))
+		prune = fs.BoolP("prune", "P", false, tr.T(i18n.KeyPushFlagPrune))
+		noGitPush = fs.BoolP("no-git-push", "G", false, tr.T(i18n.KeyPushFlagNoGitPush))
+		includeThinking = fs.BoolP("include-thinking", "t", false, tr.T(i18n.KeyPushFlagIncThinking))
+		force = fs.BoolP("force", "f", false, tr.T(i18n.KeyPushFlagForce))
+		msg = fs.StringP("message", "m", "", tr.T(i18n.KeyPushFlagMessage))
+	})
+	if done {
 		return code
 	}
 
-	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
@@ -716,19 +780,22 @@ func cmdPush(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 	return 0
 }
 
-func cmdPull(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("pull", i18n.KeyPullUsageHeader, tr, errOut)
-	only := fs.String("only", "", tr.T(i18n.KeyPullFlagOnly))
-	dryRun := fs.Bool("dry-run", false, tr.T(i18n.KeyPullFlagDryRun))
-	noBackup := fs.Bool("no-backup", false, tr.T(i18n.KeyPullFlagNoBackup))
-	forceOverwrite := fs.Bool("force-overwrite", false, tr.T(i18n.KeyPullFlagForceOver))
-	refreshHubCache := fs.Bool("refresh-hub-cache", false, tr.T(i18n.KeyPullFlagRefreshHub))
-	prune := fs.Bool("prune", false, tr.T(i18n.KeyPullFlagPrune))
-	if done, code := parseFlags(fs, args); done {
+func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	var only *string
+	var dryRun, noBackup, forceOverwrite, refreshHubCache, prune *bool
+	_, opts, tr, done, code := parseSubFlags("pull", i18n.KeyPullUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		only = fs.StringP("only", "o", "", tr.T(i18n.KeyPullFlagOnly))
+		dryRun = fs.BoolP("dry-run", "p", false, tr.T(i18n.KeyPullFlagDryRun))
+		prune = fs.BoolP("prune", "P", false, tr.T(i18n.KeyPullFlagPrune))
+		noBackup = fs.BoolP("no-backup", "B", false, tr.T(i18n.KeyPullFlagNoBackup))
+		forceOverwrite = fs.BoolP("force-overwrite", "f", false, tr.T(i18n.KeyPullFlagForceOver))
+		refreshHubCache = fs.BoolP("refresh-hub-cache", "r", false, tr.T(i18n.KeyPullFlagRefreshHub))
+	})
+	if done {
 		return code
 	}
 
-	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
@@ -848,19 +915,22 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.
 	return 0
 }
 
-func cmdExportMD(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("export-md", i18n.KeyExportUsageHeader, tr, errOut)
-	outDir := fs.String("out", "./agysync-markdown-export", tr.T(i18n.KeyExportFlagOut))
-	only := fs.String("only", "", tr.T(i18n.KeyExportFlagOnly))
-	includeThinking := fs.Bool("include-thinking", false, tr.T(i18n.KeyExportFlagIncThinking))
-	if done, code := parseFlags(fs, args); done {
+func cmdExportMD(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	var outDir, only *string
+	var includeThinking *bool
+	_, opts, tr, done, code := parseSubFlags("export-md", i18n.KeyExportUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		outDir = fs.StringP("out", "d", "./agysync-markdown-export", tr.T(i18n.KeyExportFlagOut))
+		only = fs.StringP("only", "o", "", tr.T(i18n.KeyExportFlagOnly))
+		includeThinking = fs.BoolP("include-thinking", "t", false, tr.T(i18n.KeyExportFlagIncThinking))
+	})
+	if done {
 		return code
 	}
 
 	var cfg *config.Config
 	var err error
-	if cfgOverride != "" {
-		cfg, _, err = resolveAndLoadConfig(cfgOverride, tr)
+	if opts.cfgPath != "" {
+		cfg, _, err = resolveAndLoadConfig(opts.cfgPath, tr)
 	} else {
 		p, pErr := config.DefaultConfigPath()
 		if pErr == nil {
@@ -892,14 +962,16 @@ func cmdExportMD(cfgOverride string, args []string, out, errOut io.Writer, tr *i
 	return 0
 }
 
-func cmdRestoreBackup(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("restore-backup", i18n.KeyBackupUsageHeader, tr, errOut)
-	keepCreated := fs.Bool("keep-created", false, tr.T(i18n.KeyBackupFlagKeepCreated))
-	if done, code := parseFlags(fs, args); done {
+func cmdRestoreBackup(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	var keepCreated *bool
+	fs, opts, tr, done, code := parseSubFlags("restore-backup", i18n.KeyBackupUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		keepCreated = fs.BoolP("keep-created", "k", false, tr.T(i18n.KeyBackupFlagKeepCreated))
+	})
+	if done {
 		return code
 	}
 
-	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
 		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
@@ -950,9 +1022,9 @@ func cmdRestoreBackup(cfgOverride string, args []string, out, errOut io.Writer, 
 	return 0
 }
 
-func cmdDoctor(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs := newFlagSet("doctor", i18n.KeyDoctorUsageHeader, tr, errOut)
-	if done, code := parseFlags(fs, args); done {
+func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	_, opts, tr, done, code := parseSubFlags("doctor", i18n.KeyDoctorUsageHeader, opts, args, tr, errOut, nil)
+	if done {
 		return code
 	}
 
@@ -970,7 +1042,7 @@ func cmdDoctor(cfgOverride string, args []string, out, errOut io.Writer, tr *i18
 		okf(i18n.KeyDoctorGitOK, gitVer)
 	}
 
-	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride, tr)
+	cfg, cfgPath, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
 		errf(i18n.KeyDoctorCfgErr, err)
 		return 1

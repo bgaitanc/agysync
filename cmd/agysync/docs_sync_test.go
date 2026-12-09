@@ -11,18 +11,20 @@ import (
 )
 
 type docStructure struct {
-	headingLevels []int
-	tableRows     int
-	fencedBlocks  int
-	flags         []string
-	envVars       []string
-	yamlKeys      []string
+	headingLevels  []int
+	tableRows      int
+	fencedBlocks   int
+	flags          []string
+	shortLongFlags []string
+	envVars        []string
+	yamlKeys       []string
 }
 
 var (
-	flagRe   = regexp.MustCompile(`--[a-z0-9-]+`)
-	envVarRe = regexp.MustCompile(`\bAGYSYNC_[A-Z0-9_]+\b`)
-	yamlKeyRe = regexp.MustCompile(`^\s*([a-z][a-z0-9_]*):`)
+	flagRe          = regexp.MustCompile(`--[a-z0-9-]+`)
+	shortLongFlagRe = regexp.MustCompile("`(-[A-Za-z], --[a-z0-9-]+)")
+	envVarRe        = regexp.MustCompile(`\bAGYSYNC_[A-Z0-9_]+\b`)
+	yamlKeyRe       = regexp.MustCompile(`^\s*([a-z][a-z0-9_]*):`)
 )
 
 func parseDocStructure(content string) docStructure {
@@ -32,6 +34,7 @@ func parseDocStructure(content string) docStructure {
 	fenceLang := ""
 	yamlKeySet := map[string]bool{}
 	flagSet := map[string]bool{}
+	shortLongSet := map[string]bool{}
 	envSet := map[string]bool{}
 
 	for _, line := range lines {
@@ -70,6 +73,11 @@ func parseDocStructure(content string) docStructure {
 		for _, f := range flagRe.FindAllString(line, -1) {
 			flagSet[f] = true
 		}
+		for _, m := range shortLongFlagRe.FindAllStringSubmatch(line, -1) {
+			if len(m) == 2 {
+				shortLongSet[m[1]] = true
+			}
+		}
 		for _, ev := range envVarRe.FindAllString(line, -1) {
 			envSet[ev] = true
 		}
@@ -78,6 +86,9 @@ func parseDocStructure(content string) docStructure {
 	for k := range flagSet {
 		st.flags = append(st.flags, k)
 	}
+	for k := range shortLongSet {
+		st.shortLongFlags = append(st.shortLongFlags, k)
+	}
 	for k := range envSet {
 		st.envVars = append(st.envVars, k)
 	}
@@ -85,6 +96,7 @@ func parseDocStructure(content string) docStructure {
 		st.yamlKeys = append(st.yamlKeys, k)
 	}
 	sort.Strings(st.flags)
+	sort.Strings(st.shortLongFlags)
 	sort.Strings(st.envVars)
 	sort.Strings(st.yamlKeys)
 	return st
@@ -143,6 +155,10 @@ func TestBilingualDocumentationSync(t *testing.T) {
 	if !slices.Equal(enStruct.flags, esStruct.flags) {
 		t.Errorf("documented CLI flags mismatch:\n  en=%v\n  es=%v",
 			enStruct.flags, esStruct.flags)
+	}
+	if !slices.Equal(enStruct.shortLongFlags, esStruct.shortLongFlags) {
+		t.Errorf("documented short+long CLI flags mismatch:\n  en=%v\n  es=%v",
+			enStruct.shortLongFlags, esStruct.shortLongFlags)
 	}
 	if !slices.Equal(enStruct.envVars, esStruct.envVars) {
 		t.Errorf("documented env vars mismatch:\n  en=%v\n  es=%v",

@@ -2,15 +2,17 @@ package i18n
 
 var catalogEs = map[Key]string{
 	// CLI general & global flags
-	KeyCLIErrorPrefix:        "Error: %v",
-	KeyCLIConfigRequiresPath: "--config requiere una ruta",
-	KeyCLILangRequiresValue:  "--lang requiere un código de idioma (en, es, auto)",
-	KeyCLIUnsupportedLang:    "idioma no soportado %q (soportados: en, es, auto)",
-	KeyCLIUnknownSubcommand:  "Subcomando desconocido: %q",
+	KeyCLIErrorPrefix:       "Error: %v",
+	KeyCLIFlagConfig:        "Ruta a config.yaml",
+	KeyCLIFlagLang:          "Idioma del CLI (en, es, auto)",
+	KeyCLIFlagHelp:          "Muestra ayuda para este comando",
+	KeyCLIFlagVersion:       "Muestra la versión instalada",
+	KeyCLIUnsupportedLang:   "idioma no soportado %q (soportados: en, es, auto)",
+	KeyCLIUnknownSubcommand: "Subcomando desconocido: %q",
 	KeyCLIUsage: `agysync — Respaldo y sincronización multi-SO de conversaciones de Antigravity
 
 Uso:
-  agysync [--config <ruta>] [--lang <en|es|auto>] <comando> [opciones]
+  agysync [-c|--config <ruta>] [-l|--lang <en|es|auto>] <comando> [opciones]
 
 Comandos:
   init            Crea config.yaml local detectando rutas de Antigravity y proyectos
@@ -23,6 +25,13 @@ Comandos:
   doctor          Verifica dependencias, integridad SQLite, rutas y acceso remoto
   version         Muestra la versión instalada
 
+Opciones globales:
+  -c, --config <ruta>          Ruta a config.yaml
+  -l, --lang <en|es|auto>      Idioma del CLI (en, es, auto)
+  -h, --help                   Muestra ayuda para este comando
+  -v, --version                Muestra la versión instalada
+
+Los flags cortos pueden agruparse al estilo POSIX (ej. "agysync push -pP", "agysync pull -fPr").
 Usa "agysync <comando> --help" para ver las opciones de cada comando.
 `,
 	KeyCLIRunInitFirst:  "Ejecuta primero 'agysync init' para crear la configuración local",

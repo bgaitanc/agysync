@@ -98,7 +98,7 @@ El workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) ejecuta
 - **Windows:** `%APPDATA%\agysync\config.yaml`
 - **macOS:** `~/Library/Application Support/agysync/config.yaml`
 
-*(También puedes indicar otra ruta mediante la variable de entorno `AGYSYNC_CONFIG` o el flag `--config <ruta>`. Para cambiar el idioma del CLI solo en una ejecución sin modificar `config.yaml`, usa `--lang <en|es|auto>` o `AGYSYNC_LANG`; para guardar un cambio permanente en `config.yaml`, usa `agysync config set language <en|es|auto>` o `agysync init`.)*
+*(También puedes indicar otra ruta mediante la variable de entorno `AGYSYNC_CONFIG` o `-c, --config <ruta>`. Para cambiar el idioma del CLI solo en una ejecución sin modificar `config.yaml`, usa `-l, --lang <en|es|auto>` o `AGYSYNC_LANG`; para guardar un cambio permanente en `config.yaml`, usa `agysync config set language <en|es|auto>` o `agysync init`.)*
 
 ### Ejemplo en Linux
 
@@ -228,7 +228,7 @@ agysync pull
 
 - **`agysync init`**
   Crea `config.yaml` detectando rutas por defecto y sugiriendo `roots` a partir de `projects/*.json`.
-  Flags: `--remote <url>`, `--machine <nombre>`, `--repo-path <ruta>`, `--branch <rama>`, `--antigravity-dir <ruta>`, `--config-dir <ruta>`, `--non-interactive`, `--force`.
+  Flags: `-r, --remote <url>`, `-m, --machine <nombre>`, `-p, --repo-path <ruta>`, `-b, --branch <rama>`, `-a, --antigravity-dir <ruta>`, `-d, --config-dir <ruta>`, `-y, --non-interactive`, `-f, --force`.
 
 - **`agysync config <list | get | set | unset>`**
   Consulta o modifica ajustes en un `config.yaml` existente usando claves con notación de punto (`machine_name`, `language`, `roots.<nombre>`, `sync.include_mcp_config`, etc.):
@@ -249,38 +249,38 @@ agysync pull
 - **`agysync push`**
   Toma snapshots consistentes (`VACUUM INTO`), traduce rutas y protobufs, actualiza `archive/*.md`, exporta proyectos y hace `git commit` + `git push`. Omite automáticamente las conversaciones sin cambios.
   Flags:
-  - `--only <uuid>`: procesa solo una conversación (acepta UUID completo o prefijo único).
-  - `--dry-run`: muestra qué se exportaría sin escribir nada.
-  - `--no-git-push`: hace commit local en `repo_path` sin ejecutar `git push`.
-  - `--include-thinking`: incluye bloques `<details>` con el razonamiento en los `.md`.
-  - `--force`: re-exporta aunque no hayan cambiado la fecha ni el número de pasos.
-  - `--prune`: elimina del repositorio de sincronización conversaciones, archivos `.md` archivados, proyectos, skills, reglas globales y `mcp_config.json` (si está habilitado) borrados localmente, y registra tombstones en `deletions.json` (se puede previsualizar con `--dry-run`; incompatible con `--only`).
-  - `--message "..."`: mensaje de commit personalizado.
+  - `-o, --only <uuid>`: procesa solo una conversación (acepta UUID completo o prefijo único).
+  - `-p, --dry-run`: muestra qué se exportaría sin escribir nada.
+  - `-P, --prune`: elimina del repositorio de sincronización conversaciones, archivos `.md` archivados, proyectos, skills, reglas globales y `mcp_config.json` (si está habilitado) borrados localmente, y registra tombstones en `deletions.json` (se puede previsualizar con `--dry-run`; incompatible con `--only`).
+  - `-G, --no-git-push`: hace commit local en `repo_path` sin ejecutar `git push`.
+  - `-t, --include-thinking`: incluye bloques `<details>` con el razonamiento en los `.md`.
+  - `-f, --force`: re-exporta aunque no hayan cambiado la fecha ni el número de pasos.
+  - `-m, --message "..."`: mensaje de commit personalizado.
 
 - **`agysync pull`**
   Importa de forma aditiva conversaciones nuevas o más recientes (incluyendo renombres de título/anotación y cambios de nombre en proyectos existentes, preservando permisos y rutas locales). **Falla inmediatamente si Antigravity está en ejecución.** Crea un respaldo `pre-sync` automático antes de escribir.
   Flags:
-  - `--only <uuid>`: importa solo una conversación.
-  - `--dry-run`: muestra exactamente qué se importaría, renombraría, deduplicaría o eliminaría sin tocar `~/.gemini/`.
-  - `--no-backup`: omite el respaldo automático `pre-sync`.
-  - `--force-overwrite`: sobreescribe aunque la versión local tenga un `last_modified_time` más reciente.
-  - `--refresh-hub-cache`: elimina `agyhub_summaries_proto.pb` (respaldado previamente) para que Antigravity regenere el caché de interfaz desde `conversation_summaries.db`.
-  - `--prune`: propaga a este equipo las eliminaciones registradas en `deletions.json` sin tocar elementos locales no subidos ni ediciones locales más recientes, con recuperación completa mediante respaldo `pre-sync` vía `restore-backup` (incompatible con `--only`).
+  - `-o, --only <uuid>`: importa solo una conversación.
+  - `-p, --dry-run`: muestra exactamente qué se importaría, renombraría, deduplicaría o eliminaría sin tocar `~/.gemini/`.
+  - `-P, --prune`: propaga a este equipo las eliminaciones registradas en `deletions.json` sin tocar elementos locales no subidos ni ediciones locales más recientes, con recuperación completa mediante respaldo `pre-sync` vía `restore-backup` (incompatible con `--only`).
+  - `-B, --no-backup`: omite el respaldo automático `pre-sync`.
+  - `-f, --force-overwrite`: sobreescribe aunque la versión local tenga un `last_modified_time` más reciente.
+  - `-r, --refresh-hub-cache`: elimina `agyhub_summaries_proto.pb` (respaldado previamente) para que Antigravity regenere el caché de interfaz desde `conversation_summaries.db`.
 
 - **`agysync export-md`**
   Exporta conversaciones locales a archivos Markdown sin necesidad de repositorio ni Git.
-  Flags: `--out <dir>` (por defecto `./agysync-markdown-export`), `--only <uuid>`, `--include-thinking`.
+  Flags: `-d, --out <dir>` (por defecto `./agysync-markdown-export`), `-o, --only <uuid>`, `-t, --include-thinking`.
 
 - **`agysync restore-backup [list | <timestamp> | latest]`**
-  Lista los respaldos automáticos `pre-sync` o revierte `~/.gemini/antigravity` y `projects/` al estado exacto previo a un `pull` (eliminando también archivos creados durante ese `pull`, salvo que pases `--keep-created`).
+  Lista los respaldos automáticos `pre-sync` o revierte `~/.gemini/antigravity` y `projects/` al estado exacto previo a un `pull` (eliminando también archivos creados durante ese `pull`, salvo que pases `-k, --keep-created`).
 
 - **`agysync doctor`**
   Verifica la instalación de `git`, sintaxis de `config.yaml`, estado del daemon de Antigravity, integridad (`PRAGMA integrity_check`) de `conversation_summaries.db` y cada `conversations/*.db`, cobertura de `roots` y conexión al remoto de GitHub.
 
 - **`agysync version`**
-  Muestra la versión, sistema operativo y arquitectura del binario.
+  Muestra la versión, sistema operativo y arquitectura del binario (también `-v, --version`).
 
-*(Todos los subcomandos aceptan los flags globales `--config <ruta>` y `--lang <en|es|auto>` antes o después del subcomando.)*
+*(Todos los subcomandos aceptan los flags globales `-c, --config <ruta>`, `-l, --lang <en|es|auto>` y `-h, --help` antes o después del subcomando. Los flags cortos pueden agruparse al estilo POSIX, por ejemplo `agysync push -pP`, `agysync pull -fPr` o `agysync push -ftm "quick sync"`.)*
 
 ---
 

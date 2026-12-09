@@ -7,12 +7,14 @@ type Key string
 
 const (
 	// CLI general & global flags
-	KeyCLIErrorPrefix         Key = "cli.error_prefix"
-	KeyCLIConfigRequiresPath  Key = "cli.config_requires_path"
-	KeyCLILangRequiresValue   Key = "cli.lang_requires_value"
-	KeyCLIUnsupportedLang     Key = "cli.unsupported_lang"
-	KeyCLIUnknownSubcommand   Key = "cli.unknown_subcommand"
-	KeyCLIUsage               Key = "cli.usage"
+	KeyCLIErrorPrefix       Key = "cli.error_prefix"
+	KeyCLIFlagConfig        Key = "cli.flag.config"
+	KeyCLIFlagLang          Key = "cli.flag.lang"
+	KeyCLIFlagHelp          Key = "cli.flag.help"
+	KeyCLIFlagVersion       Key = "cli.flag.version"
+	KeyCLIUnsupportedLang   Key = "cli.unsupported_lang"
+	KeyCLIUnknownSubcommand Key = "cli.unknown_subcommand"
+	KeyCLIUsage             Key = "cli.usage"
 	KeyCLIRunInitFirst        Key = "cli.run_init_first"
 	KeyCLIOptionsHeader       Key = "cli.options_header"
 	KeyCLIWarningPrefix       Key = "cli.warning_prefix"
