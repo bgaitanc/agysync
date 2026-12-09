@@ -7,12 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bgaitanc/agysync/internal/i18n"
 )
 
 // BrainOptions controls which files under brain/<uuid>/ are synchronized.
 type BrainOptions struct {
 	IncludeStepOutputs bool
 	MaxFileSizeBytes   int64
+	Translator         *i18n.Translator
 }
 
 // BrainSyncStats summarizes a brain/<uuid>/ synchronization pass.
@@ -85,8 +88,11 @@ func SyncBrainToRepo(srcBrainDir, dstBrainDir string, opts BrainOptions, errOut 
 		if opts.MaxFileSizeBytes > 0 && info.Size() > opts.MaxFileSizeBytes {
 			stats.SkippedSize++
 			if errOut != nil {
-				fmt.Fprintf(errOut, "[aviso] archivo omitido por tamaño (%.1f MB > límite): %s\n",
-					float64(info.Size())/(1024*1024), p)
+				tr := opts.Translator
+				if tr == nil {
+					tr = i18n.Default()
+				}
+				fmt.Fprintln(errOut, tr.T(i18n.KeySyncBrainOversized, float64(info.Size())/(1024*1024), p))
 			}
 			return nil
 		}

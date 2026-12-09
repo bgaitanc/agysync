@@ -53,7 +53,7 @@ func (e *Engine) ExportMarkdownOnly(outDir, onlyUUID string, includeThinking boo
 	if err != nil {
 		return nil, err
 	}
-	targetIDs, err := resolveUUIDFilter(onlyUUID, allIDs)
+	targetIDs, err := resolveUUIDFilter(onlyUUID, allIDs, e.tr())
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	}
 	report.TotalLocal = len(allIDs)
 
-	targetIDs, err := resolveUUIDFilter(opts.OnlyUUID, allIDs)
+	targetIDs, err := resolveUUIDFilter(opts.OnlyUUID, allIDs, e.tr())
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +109,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	brainOpts := BrainOptions{
 		IncludeStepOutputs: e.Cfg.Sync.IncludeStepOutputs,
 		MaxFileSizeBytes:   int64(e.Cfg.Sync.MaxFileSizeMB) * 1024 * 1024,
+		Translator:         e.tr(),
 	}
 	toPortableTransform := protofix.MakeTransform(e.Mapper, false, nil)
 

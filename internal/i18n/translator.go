@@ -1,0 +1,229 @@
+package i18n
+
+import "fmt"
+
+// Key identifies a localizable user-facing message template.
+type Key string
+
+const (
+	// CLI general & global flags
+	KeyCLIErrorPrefix         Key = "cli.error_prefix"
+	KeyCLIConfigRequiresPath  Key = "cli.config_requires_path"
+	KeyCLILangRequiresValue   Key = "cli.lang_requires_value"
+	KeyCLIUnsupportedLang     Key = "cli.unsupported_lang"
+	KeyCLIUnknownSubcommand   Key = "cli.unknown_subcommand"
+	KeyCLIUsage               Key = "cli.usage"
+	KeyCLIRunInitFirst        Key = "cli.run_init_first"
+	KeyCLIOptionsHeader       Key = "cli.options_header"
+	KeyCLIWarningPrefix       Key = "cli.warning_prefix"
+	KeyCLIUntitled            Key = "cli.untitled"
+
+	// init command
+	KeyInitUsageHeader       Key = "init.usage_header"
+	KeyInitFlagRemote        Key = "init.flag.remote"
+	KeyInitFlagMachine       Key = "init.flag.machine"
+	KeyInitFlagRepoPath      Key = "init.flag.repo_path"
+	KeyInitFlagBranch        Key = "init.flag.branch"
+	KeyInitFlagAgyDir        Key = "init.flag.antigravity_dir"
+	KeyInitFlagCfgDir        Key = "init.flag.config_dir"
+	KeyInitFlagNonInteractive Key = "init.flag.non_interactive"
+	KeyInitFlagForce         Key = "init.flag.force"
+	KeyInitFileExists        Key = "init.file_exists"
+	KeyInitPromptOverwrite   Key = "init.prompt_overwrite"
+	KeyInitCancelled         Key = "init.cancelled"
+	KeyInitPromptLanguage    Key = "init.prompt_language"
+	KeyInitInvalidLanguage   Key = "init.invalid_language"
+	KeyInitPromptMachine     Key = "init.prompt_machine"
+	KeyInitPromptRemoteURL   Key = "init.prompt_remote_url"
+	KeyInitPromptRepoPath    Key = "init.prompt_repo_path"
+	KeyInitDetectedRoots     Key = "init.detected_roots"
+	KeyInitPromptAddRoot     Key = "init.prompt_add_root"
+	KeyInitInvalidRootFormat Key = "init.invalid_root_format"
+	KeyInitPromptAnotherRoot Key = "init.prompt_another_root"
+	KeyInitErrSavingConfig   Key = "init.err_saving_config"
+	KeyInitSavedConfig       Key = "init.saved_config"
+	KeyInitConfiguredRoots   Key = "init.configured_roots"
+	KeyInitPromptCloneRepo   Key = "init.prompt_clone_repo"
+	KeyInitWarnPrepareRepo   Key = "init.warn_prepare_repo"
+	KeyInitRepoReady         Key = "init.repo_ready"
+
+	// status command
+	KeyStatusUsageHeader     Key = "status.usage_header"
+	KeyStatusMachine         Key = "status.machine"
+	KeyStatusConfig          Key = "status.config"
+	KeyStatusRepoData        Key = "status.repo_data"
+	KeyStatusAgyRunning      Key = "status.agy_running"
+	KeyStatusAgyClosed       Key = "status.agy_closed"
+	KeyStatusSummary         Key = "status.summary"
+	KeyStatusEnabled         Key = "status.enabled"
+	KeyStatusDisabled        Key = "status.disabled"
+	KeyStatusCustomizations  Key = "status.customizations"
+	KeyStatusCustPending     Key = "status.cust_pending"
+	KeyStatusOnlyLocal       Key = "status.only_local"
+	KeyStatusOnlyRepo        Key = "status.only_repo"
+	KeyStatusLocalNewer      Key = "status.local_newer"
+	KeyStatusRepoNewer       Key = "status.repo_newer"
+	KeyStatusSteps           Key = "status.steps"
+	KeyStatusUnmappedURIs    Key = "status.unmapped_uris"
+
+	// push command
+	KeyPushUsageHeader       Key = "push.usage_header"
+	KeyPushFlagOnly          Key = "push.flag.only"
+	KeyPushFlagDryRun        Key = "push.flag.dry_run"
+	KeyPushFlagNoGitPush     Key = "push.flag.no_git_push"
+	KeyPushFlagIncThinking   Key = "push.flag.include_thinking"
+	KeyPushFlagForce         Key = "push.flag.force"
+	KeyPushFlagMessage       Key = "push.flag.message"
+	KeyPushErr               Key = "push.err"
+	KeyPushGitCommitHint     Key = "push.git_commit_hint"
+	KeyPushCompleted         Key = "push.completed"
+	KeyPushCustomizations    Key = "push.customizations"
+	KeyPushGitStatus         Key = "push.git_status"
+	KeyPushUnmappedURIs      Key = "push.unmapped_uris"
+
+	// pull command
+	KeyPullUsageHeader       Key = "pull.usage_header"
+	KeyPullFlagOnly          Key = "pull.flag.only"
+	KeyPullFlagDryRun        Key = "pull.flag.dry_run"
+	KeyPullFlagNoBackup      Key = "pull.flag.no_backup"
+	KeyPullFlagForceOver     Key = "pull.flag.force_overwrite"
+	KeyPullFlagRefreshHub    Key = "pull.flag.refresh_hub_cache"
+	KeyPullErr               Key = "pull.err"
+	KeyPullBackupCreated     Key = "pull.backup_created"
+	KeyPullSummary           Key = "pull.summary"
+	KeyPullNewProjects       Key = "pull.new_projects"
+	KeyPullDedupProjects     Key = "pull.dedup_projects"
+	KeyPullCustomizations    Key = "pull.customizations"
+	KeyPullHubCacheRefreshed Key = "pull.hub_cache_refreshed"
+	KeyPullUnmappedURIs      Key = "pull.unmapped_uris"
+
+	// export-md command
+	KeyExportUsageHeader     Key = "export.usage_header"
+	KeyExportFlagOut         Key = "export.flag.out"
+	KeyExportFlagOnly        Key = "export.flag.only"
+	KeyExportFlagIncThinking Key = "export.flag.include_thinking"
+	KeyExportErr             Key = "export.err"
+	KeyExportDone            Key = "export.done"
+
+	// restore-backup command
+	KeyBackupUsageHeader     Key = "backup.usage_header"
+	KeyBackupFlagKeepCreated Key = "backup.flag.keep_created"
+	KeyBackupErrList         Key = "backup.err_list"
+	KeyBackupNoneFound       Key = "backup.none_found"
+	KeyBackupAvailable       Key = "backup.available"
+	KeyBackupItem            Key = "backup.item"
+	KeyBackupErrAgyRunning   Key = "backup.err_agy_running"
+	KeyBackupErrNoneToRest   Key = "backup.err_none_to_restore"
+	KeyBackupErrRestore      Key = "backup.err_restore"
+	KeyBackupRestored        Key = "backup.restored"
+
+	// doctor command
+	KeyDoctorUsageHeader     Key = "doctor.usage_header"
+	KeyDoctorTagOK           Key = "doctor.tag_ok"
+	KeyDoctorTagWarn         Key = "doctor.tag_warn"
+	KeyDoctorTagError        Key = "doctor.tag_error"
+	KeyDoctorGitErr          Key = "doctor.git_err"
+	KeyDoctorGitOK           Key = "doctor.git_ok"
+	KeyDoctorCfgErr          Key = "doctor.cfg_err"
+	KeyDoctorCfgOK           Key = "doctor.cfg_ok"
+	KeyDoctorLangInvalid     Key = "doctor.lang_invalid"
+	KeyDoctorAgyDirMissing   Key = "doctor.agy_dir_missing"
+	KeyDoctorAgyDirOK        Key = "doctor.agy_dir_ok"
+	KeyDoctorDaemonErr       Key = "doctor.daemon_err"
+	KeyDoctorDaemonRunning   Key = "doctor.daemon_running"
+	KeyDoctorDaemonClosed    Key = "doctor.daemon_closed"
+	KeyDoctorSumDBErr        Key = "doctor.sum_db_err"
+	KeyDoctorSumDBReadErr    Key = "doctor.sum_db_read_err"
+	KeyDoctorSumDBOK         Key = "doctor.sum_db_ok"
+	KeyDoctorURIsUnmapped    Key = "doctor.uris_unmapped"
+	KeyDoctorURIsOK          Key = "doctor.uris_ok"
+	KeyDoctorSumDBMissing    Key = "doctor.sum_db_missing"
+	KeyDoctorConvDBCorrupt   Key = "doctor.conv_db_corrupt"
+	KeyDoctorConvDBOK        Key = "doctor.conv_db_ok"
+	KeyDoctorCustOK          Key = "doctor.cust_ok"
+	KeyDoctorRemoteErr       Key = "doctor.remote_err"
+	KeyDoctorRemoteOK        Key = "doctor.remote_ok"
+	KeyDoctorNoOrigin        Key = "doctor.no_origin"
+	KeyDoctorRepoNotCloned   Key = "doctor.repo_not_cloned"
+
+	// internal/safety
+	KeyDaemonActivePID       Key = "daemon.active_pid"
+	KeyDaemonActivePort      Key = "daemon.active_port"
+
+	// internal/syncer
+	KeySyncVerifyProcessErr  Key = "sync.verify_process_err"
+	KeySyncAntigravityRunning Key = "sync.antigravity_running"
+	KeySyncCreateBackupErr   Key = "sync.create_backup_err"
+	KeySyncUUIDNotFound      Key = "sync.uuid_not_found"
+	KeySyncUUIDAmbiguous     Key = "sync.uuid_ambiguous"
+	KeySyncBrainOversized    Key = "sync.brain_oversized"
+	KeySyncReasonNew         Key = "sync.reason.new"
+	KeySyncReasonForced      Key = "sync.reason.forced"
+	KeySyncReasonLocalDBNoSum Key = "sync.reason.local_db_no_summary"
+	KeySyncReasonRemoteNewer Key = "sync.reason.remote_newer"
+	KeySyncReasonLocalNewer  Key = "sync.reason.local_newer"
+	KeySyncReasonSameDateSteps Key = "sync.reason.same_date_more_steps"
+	KeySyncReasonUnchanged   Key = "sync.reason.unchanged"
+	KeySyncReasonRemoteSteps Key = "sync.reason.remote_more_steps"
+	KeySyncReasonKeepLocal   Key = "sync.reason.keep_local"
+
+	// internal/customizations
+	KeyCustSkippedOversized  Key = "cust.skipped_oversized"
+	KeyCustReasonNewFile     Key = "cust.reason.new_file"
+	KeyCustReasonReadErr     Key = "cust.reason.read_err"
+	KeyCustReasonUnchanged   Key = "cust.reason.unchanged"
+	KeyCustReasonForced      Key = "cust.reason.forced"
+	KeyCustReasonRemoteNewer Key = "cust.reason.remote_newer"
+	KeyCustReasonLocalNewer  Key = "cust.reason.local_newer"
+)
+
+// Translator renders localized messages using a concrete Locale catalog.
+type Translator struct {
+	locale  Locale
+	catalog map[Key]string
+}
+
+// New constructs a Translator for locale (resolving LocaleAuto via OS locale detection).
+func New(locale Locale) *Translator {
+	if locale == LocaleAuto || locale == "" {
+		locale = DetectSystemLocale()
+	}
+	switch locale {
+	case LocaleEs:
+		return &Translator{locale: LocaleEs, catalog: catalogEs}
+	default:
+		return &Translator{locale: LocaleEn, catalog: catalogEn}
+	}
+}
+
+// Default returns an English Translator.
+func Default() *Translator {
+	return &Translator{locale: LocaleEn, catalog: catalogEn}
+}
+
+// Locale returns the concrete locale active in this Translator.
+func (t *Translator) Locale() Locale {
+	if t == nil {
+		return LocaleEn
+	}
+	return t.locale
+}
+
+// T formats the message identified by key with optional printf arguments.
+func (t *Translator) T(key Key, args ...any) string {
+	var tmpl string
+	var ok bool
+	if t != nil && t.catalog != nil {
+		tmpl, ok = t.catalog[key]
+	}
+	if !ok {
+		tmpl, ok = catalogEn[key]
+	}
+	if !ok {
+		return string(key)
+	}
+	if len(args) == 0 {
+		return tmpl
+	}
+	return fmt.Sprintf(tmpl, args...)
+}

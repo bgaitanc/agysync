@@ -12,6 +12,7 @@ import (
 
 	"github.com/bgaitanc/agysync/internal/config"
 	"github.com/bgaitanc/agysync/internal/customizations"
+	"github.com/bgaitanc/agysync/internal/i18n"
 	"github.com/bgaitanc/agysync/internal/pathmap"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
@@ -22,19 +23,36 @@ type Engine struct {
 	Cfg            *config.Config
 	Mapper         *pathmap.Mapper
 	RunningChecker safety.RunningChecker
+	Translator     *i18n.Translator
 	Out            io.Writer
 	Err            io.Writer
 }
 
 // NewEngine creates an Engine with defaults derived from cfg.
 func NewEngine(cfg *config.Config) *Engine {
+	lang := ""
+	if cfg != nil {
+		lang = cfg.Language
+	}
+	loc, err := i18n.Resolve("", os.Getenv(config.EnvLanguage), lang)
+	if err != nil {
+		loc = i18n.LocaleEn
+	}
 	return &Engine{
 		Cfg:            cfg,
 		Mapper:         pathmap.New(cfg.Roots, ""),
 		RunningChecker: safety.CheckAntigravityRunning,
+		Translator:     i18n.New(loc),
 		Out:            os.Stdout,
 		Err:            os.Stderr,
 	}
+}
+
+func (e *Engine) tr() *i18n.Translator {
+	if e != nil && e.Translator != nil {
+		return e.Translator
+	}
+	return i18n.Default()
 }
 
 func (e *Engine) customizationOptions(forceOverwrite bool) customizations.Options {
@@ -56,6 +74,7 @@ func (e *Engine) customizationOptions(forceOverwrite bool) customizations.Option
 		IncludeMCPConfig:       e.Cfg.Sync.MCPConfigEnabled(),
 		MaxFileSizeBytes:       int64(e.Cfg.Sync.MaxFileSizeMB) * 1024 * 1024,
 		ForceOverwrite:         forceOverwrite,
+		Translator:             e.tr(),
 	}
 }
 
@@ -71,7 +90,10 @@ func (e *Engine) errf(format string, args ...any) {
 	}
 }
 
-func resolveUUIDFilter(filter string, allIDs []string) ([]string, error) {
+func resolveUUIDFilter(filter string, allIDs []string, tr *i18n.Translator) ([]string, error) {
+	if tr == nil {
+		tr = i18n.Default()
+	}
 	filter = strings.TrimSpace(strings.ToLower(filter))
 	if filter == "" {
 		return allIDs, nil
@@ -87,10 +109,10 @@ func resolveUUIDFilter(filter string, allIDs []string) ([]string, error) {
 		}
 	}
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("no se encontró ninguna conversación que coincida con %q", filter)
+		return nil, fmt.Errorf("%s", tr.T(i18n.KeySyncUUIDNotFound, filter))
 	}
 	if len(matches) > 1 {
-		return nil, fmt.Errorf("el prefijo %q coincide con %d conversaciones (%s); especifica más caracteres", filter, len(matches), strings.Join(matches, ", "))
+		return nil, fmt.Errorf("%s", tr.T(i18n.KeySyncUUIDAmbiguous, filter, len(matches), strings.Join(matches, ", ")))
 	}
 	return matches, nil
 }
@@ -128,7 +150,7 @@ func resolveProjectDisplayName(sum *store.SummaryRecord, projNames map[string]st
 			}
 		}
 	}
-	return "sin-proyecto"
+	return "no-project"
 }
 
 func copyFileIfChanged(src, dst string) (created bool, changed bool, err error) {

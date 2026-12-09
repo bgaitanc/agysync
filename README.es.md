@@ -1,0 +1,311 @@
+# `agysync`
+
+**Idioma:** [English](README.md) | Español
+
+Herramienta CLI multiplataforma escrita en **Go** (`CGO_ENABLED=0`, un solo binario estático sin dependencias de runtime) para **respaldar y sincronizar conversaciones de Google Antigravity** entre **Linux, Windows y macOS** usando un **repositorio privado de GitHub**.
+
+Te permite lograr dos cosas al mismo tiempo:
+1. **Retomar tus conversaciones directamente dentro de Antigravity** en otro equipo o sistema operativo (conservando bases SQLite, artefactos de `brain/`, anotaciones, proyectos y búsqueda FTS5).
+2. **Mantener un archivo legible en Markdown** (`archive/`) que puedes consultar y buscar desde GitHub web o cualquier editor de texto.
+
+> [!CAUTION]
+> **Privacidad:** El repositorio donde sincronices tus conversaciones (`remote_url`) debe ser **SIEMPRE PRIVADO**. Los transcripts y archivos de `brain/` suelen contener fragmentos de código, rutas locales y contexto de trabajo sensible.
+
+---
+
+## Por qué usar `agysync` en lugar de sincronizar carpetas directamente
+
+Sincronizar `~/.gemini/antigravity` directamente con Dropbox, OneDrive, Syncthing o Git sin procesamiento provoca dos problemas graves:
+1. **Corrupción o pérdida silenciosa en SQLite (`WAL`):** Tanto `conversations/<uuid>.db` como el índice global `conversation_summaries.db` usan SQLite en modo WAL (`-wal`/`-shm`). Sobreescribir `conversation_summaries.db` entre equipos oculta las conversaciones que ya existían en la otra máquina.
+2. **Rutas absolutas incompatibles entre sistemas operativos:** Una URI de Linux como `file:///home/user/projects/...` no coincide con `file:///C:/Users/user/Projects/...` en Windows, ni dentro de JSON/SQLite ni dentro de los blobs binarios protobuf (`raw_summary` y `trajectory_metadata_blob`).
+
+`agysync` resuelve ambos problemas por diseño:
+- **Snapshots consistentes sin tocar tus archivos activos:** Usa `VACUUM INTO` seguido de `PRAGMA integrity_check` durante `push`.
+- **Fusión estrictamente aditiva:** Nunca sobreescribe `conversation_summaries.db` completo; realiza `UPSERT` por `conversation_id` comparando `last_modified_time` y actualiza `conversations_fts` solo para los hilos importados.
+- **Traducción portable de rutas y protobufs:** Normaliza rutas mediante `roots` configurables por equipo (`agysync://root/...`) y reescribe los campos binarios protobuf (`protowire`) validando su integridad al terminar.
+- **Deduplicación inteligente de proyectos:** Si un mismo repositorio existe en Linux y Windows con distinto `project_id`, reutiliza el ID local para evitar proyectos duplicados.
+- **Guardias de seguridad integradas:** Bloquea `pull` si Antigravity está abierto (`daemon/*.json`) y crea un **respaldo automático `pre-sync`** antes de modificar archivos locales.
+- **Sin Git LFS:** Guarda los snapshots SQLite sin pre-comprimir para que Git aplique compresión zlib (~70%) y deltas binarios sin consumir la cuota mensual de 1 GB de GitHub Free LFS.
+
+---
+
+## Qué se sincroniza vs. qué se queda en local
+
+| Elemento | ¿Se sincroniza? | Notas |
+| :--- | :---: | :--- |
+| `conversations/<uuid>.db` | **Sí** | Snapshot limpio sin `-wal`/`-shm`, con `trajectory_metadata_blob` traducido |
+| `annotations/<uuid>.pbtxt` | **Sí** | Títulos, estado fijado y timestamps de lectura |
+| `conversation_summaries.db` + `conversations_fts` | **Sí (merge aditivo)** | Exportado por UUID a `summary.json` + `fts.json`; fusionado sin borrar chats locales |
+| `~/.gemini/config/projects/*.json` | **Sí (deduplicado)** | `folderUri` normalizado; omite listas `permissionGrants` específicas de cada equipo |
+| `~/.gemini/GEMINI.md` y `AGENTS.md` | **Sí (aditivo)** | Reglas globales portables; nunca sobreescribe cambios locales más recientes |
+| `~/.gemini/config/skills/` y `skills.json` | **Sí (aditivo)** | Skills globales; conserva skills propios de cada equipo y omite `node_modules`/`.git` |
+| Inventario de plugins instalados (`plugins-installed.json`) | **Sí (solo lectura)** | Inventario informativo por máquina (no copia binarios ni modifica `plugins/`) |
+| `~/.gemini/config/mcp_config.json` | **Opcional (`false` por defecto)** | Desactivado por defecto porque suele incluir rutas o tokens del SO; activable con `include_mcp_config: true` |
+| `brain/<uuid>/` (artefactos, `scratch/`, `.user_uploaded/`, `.system_generated/logs/`) | **Sí** | Excluye `browser_sandbox/`, `*.lock`, archivos mayores a `max_file_size_mb` (40 MB) y `.system_generated/steps/` por defecto |
+| Archivo legible `archive/<proyecto>/<fecha>-<titulo>-<uuid8>.md` | **Sí** | Generado automáticamente desde `transcript_full.jsonl` |
+| `config.json`, `plugins/` (binarios), `installation_id`, `antigravity_state.pbtxt`, `daemon/`, `presence/`, `cache/`, `crashes/`, `log/`, `persistent_terminals/` | **No** | Estado efímero o específico de cada máquina |
+| `agyhub_summaries_proto.pb` | **No** | Caché local de interfaz (respaldado en `pre-sync`; limpiable bajo demanda con `--refresh-hub-cache`) |
+
+---
+
+## Requisitos previos
+
+- **En cada equipo donde ejecutes `agysync` (Linux, Windows o macOS):** Tener [`git`](https://git-scm.com/) instalado y autenticado con tu cuenta de GitHub (por SSH o credential helper HTTPS). No hace falta instalar Go ni SQLite en las máquinas destino.
+- **Para compilar desde el código fuente:** Go 1.26 o superior.
+
+---
+
+## Instalación y compilación
+
+### Opción 1: Instalar directamente con Go (`go install`)
+
+```bash
+go install github.com/bgaitanc/agysync/cmd/agysync@latest
+```
+
+### Opción 2: Compilar desde el código fuente (incluyendo compilación cruzada)
+
+```bash
+# Compilar solo para este equipo -> ./bin/agysync
+make build
+
+# Instalar en tu PATH (por ejemplo ~/bin o /usr/local/bin)
+cp bin/agysync ~/bin/agysync
+
+# Cross-compilar binarios para Linux, Windows (.exe) y macOS -> ./dist/
+make build-all
+```
+
+Esto genera los siguientes binarios en `dist/`:
+- `agysync-linux-amd64`
+- `agysync-windows-amd64.exe` (cópialo a una carpeta en Windows, ej. `C:\Tools\agysync.exe`, y agrégalo al `PATH`)
+- `agysync-darwin-arm64` (Apple Silicon)
+- `agysync-darwin-amd64` (Intel macOS)
+
+### Opción 3: GitHub Actions / Releases
+
+El workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) ejecuta las pruebas en Ubuntu y Windows en cada `push` y `pull_request`, y al publicar un tag `v*` sube automáticamente los binarios precompilados y `SHA256SUMS.txt` a GitHub Releases.
+
+---
+
+## Configuración (`config.yaml`)
+
+`agysync` guarda su configuración de forma local en cada equipo (fuera del repositorio sincronizado):
+- **Linux:** `~/.config/agysync/config.yaml` (respeta `$XDG_CONFIG_HOME`)
+- **Windows:** `%APPDATA%\agysync\config.yaml`
+- **macOS:** `~/Library/Application Support/agysync/config.yaml`
+
+*(También puedes indicar otra ruta mediante la variable de entorno `AGYSYNC_CONFIG` o el flag `--config <ruta>`. Para cambiar el idioma del CLI solo en una ejecución sin modificar `config.yaml`, usa `--lang <en|es|auto>` o `AGYSYNC_LANG`; `--lang` únicamente se guarda en `config.yaml` al ejecutar `agysync init`.)*
+
+### Ejemplo en Linux
+
+```yaml
+machine_name: linux-workstation
+language: auto
+gemini_dir: /home/user/.gemini
+antigravity_dir: /home/user/.gemini/antigravity
+config_dir: /home/user/.gemini/config
+repo_path: /home/user/.local/share/agysync/data
+remote_url: git@github.com:<your-username>/antigravity-sync-data.git
+branch: main
+backup_dir: /home/user/.gemini/antigravity-pre-sync-backups
+roots:
+  projects: /home/user/projects
+  work: /home/user/work
+  home: /home/user
+sync:
+  include_step_outputs: false
+  include_thinking_in_md: false
+  max_file_size_mb: 40
+  keep_pre_sync_backups: 10
+  include_global_rules: true
+  include_global_skills: true
+  include_plugins_manifest: true
+  include_mcp_config: false
+```
+
+### Ejemplo equivalente en Windows
+
+```yaml
+machine_name: windows-pc
+language: auto
+gemini_dir: C:\Users\user\.gemini
+antigravity_dir: C:\Users\user\.gemini\antigravity
+config_dir: C:\Users\user\.gemini\config
+repo_path: C:\Users\user\AppData\Local\agysync\data
+remote_url: git@github.com:<your-username>/antigravity-sync-data.git
+branch: main
+backup_dir: C:\Users\user\.gemini\antigravity-pre-sync-backups
+roots:
+  projects: C:\Users\user\Projects
+  work: C:\Users\user\Work
+  home: C:\Users\user
+sync:
+  include_step_outputs: false
+  include_thinking_in_md: false
+  max_file_size_mb: 40
+  keep_pre_sync_backups: 10
+  include_global_rules: true
+  include_global_skills: true
+  include_plugins_manifest: true
+  include_mcp_config: false
+```
+
+> [!IMPORTANT]
+> **La regla de oro de `roots`:** Los **nombres de las claves** (`projects`, `work`, `home`, etc.) deben coincidir en todas tus máquinas, mientras que sus **valores** cambian según la ruta real de cada sistema operativo. `agysync` aplica coincidencia por prefijo más largo (*longest-prefix match*), de modo que `projects` siempre tiene prioridad sobre `home`.
+
+---
+
+## Protocolo recomendado para la primera sincronización (Linux ↔ Windows / macOS)
+
+Si ya tienes conversaciones previas en el **Equipo A (por ejemplo Linux)** y también en el **Equipo B (por ejemplo Windows)**, sigue este orden paso a paso para sincronizar sin riesgo:
+
+### 1. Crea un repositorio privado vacío en GitHub
+Por ejemplo `antigravity-sync-data` (déjalo vacío sin README ni licencia inicial, o con rama `main`).
+
+### 2. Configura y sube primero desde el Equipo A (Linux)
+```bash
+agysync init
+agysync doctor
+agysync push
+```
+Comprueba en GitHub web que se crearon `conversations/`, `projects/` y los archivos legibles en `archive/`. *(Este paso es estrictamente de **solo lectura** sobre tu carpeta `~/.gemini/` local.)*
+
+### 3. Configura y respalda el Equipo B (Windows) **ANTES** de hacer `pull`
+En Windows:
+1. **Cierra Antigravity por completo** (IDE, App 2.0 y CLI).
+2. Ejecuta `agysync.exe init` y configura tus `roots` equivalentes (`projects=C:\Users\user\Projects`, etc.).
+3. Ejecuta `agysync.exe doctor`.
+4. Ejecuta **`agysync.exe push` PRIMERO**:
+   ```powershell
+   agysync.exe push
+   ```
+   Así respaldas tus conversaciones actuales de Windows en el repositorio privado antes de escribir un solo byte en local.
+
+### 4. Haz una prueba controlada en el Equipo B
+1. Simula primero el `pull` sin modificar nada:
+   ```powershell
+   agysync.exe pull --dry-run
+   ```
+   Verifica que tus chats de Windows aparezcan como omitidos (`skip_local_newer` / `skip_unchanged`), los proyectos compartidos como deduplicados y los chats del Equipo A como `import`.
+2. Importa **una sola conversación de prueba** (usando los primeros 8 caracteres de su UUID):
+   ```powershell
+   agysync.exe pull --only a1b2c3d4
+   ```
+   *(`agysync` creará automáticamente un respaldo `pre-sync` antes de escribir.)*
+3. Abre Antigravity en Windows y confirma que:
+   - Todos tus chats originales de Windows siguen intactos.
+   - El chat importado del Equipo A aparece y se puede retomar. *(Si un chat no apareciera en la barra lateral por caché antiguo, cierra Antigravity y ejecuta `agysync.exe pull --only a1b2c3d4 --force-overwrite --refresh-hub-cache`.)*
+
+### 5. Sincronización completa
+Cierra Antigravity en Windows y ejecuta:
+```powershell
+agysync.exe pull
+```
+Luego en Linux (con Antigravity cerrado) ejecuta:
+```bash
+agysync pull
+```
+A partir de este momento, ambos equipos comparten todo el historial de conversaciones.
+
+---
+
+## Uso diario y referencia de comandos
+
+```bash
+# Flujo habitual al cambiar de equipo:
+# 1. Al terminar en Equipo A:
+agysync push
+
+# 2. Al empezar en Equipo B (con Antigravity cerrado):
+agysync pull
+```
+
+### Comandos disponibles
+
+- **`agysync init`**
+  Crea `config.yaml` detectando rutas por defecto y sugiriendo `roots` a partir de `projects/*.json`.
+  Flags: `--remote <url>`, `--machine <nombre>`, `--repo-path <ruta>`, `--branch <rama>`, `--antigravity-dir <ruta>`, `--config-dir <ruta>`, `--non-interactive`, `--force`.
+
+- **`agysync status`**
+  Muestra en solo lectura si Antigravity está abierto, cuántas conversaciones están solo en local, solo en el repo o más recientes, y si hay URIs sin raíz mapeada.
+
+- **`agysync push`**
+  Toma snapshots consistentes (`VACUUM INTO`), traduce rutas y protobufs, actualiza `archive/*.md`, exporta proyectos y hace `git commit` + `git push`. Omite automáticamente las conversaciones sin cambios.
+  Flags:
+  - `--only <uuid>`: procesa solo una conversación (acepta UUID completo o prefijo único).
+  - `--dry-run`: muestra qué se exportaría sin escribir nada.
+  - `--no-git-push`: hace commit local en `repo_path` sin ejecutar `git push`.
+  - `--include-thinking`: incluye bloques `<details>` con el razonamiento en los `.md`.
+  - `--force`: re-exporta aunque no hayan cambiado la fecha ni el número de pasos.
+  - `--message "..."`: mensaje de commit personalizado.
+
+- **`agysync pull`**
+  Importa de forma aditiva conversaciones nuevas o más recientes. **Falla inmediatamente si Antigravity está en ejecución.** Crea un respaldo `pre-sync` automático antes de escribir.
+  Flags:
+  - `--only <uuid>`: importa solo una conversación.
+  - `--dry-run`: muestra exactamente qué se importaría o deduplicaría sin tocar `~/.gemini/`.
+  - `--no-backup`: omite el respaldo automático `pre-sync`.
+  - `--force-overwrite`: sobreescribe aunque la versión local tenga un `last_modified_time` más reciente.
+  - `--refresh-hub-cache`: elimina `agyhub_summaries_proto.pb` (respaldado previamente) para que Antigravity regenere el caché de interfaz desde `conversation_summaries.db`.
+
+- **`agysync export-md`**
+  Exporta conversaciones locales a archivos Markdown sin necesidad de repositorio ni Git.
+  Flags: `--out <dir>` (por defecto `./agysync-markdown-export`), `--only <uuid>`, `--include-thinking`.
+
+- **`agysync restore-backup [list | <timestamp> | latest]`**
+  Lista los respaldos automáticos `pre-sync` o revierte `~/.gemini/antigravity` y `projects/` al estado exacto previo a un `pull` (eliminando también archivos creados durante ese `pull`, salvo que pases `--keep-created`).
+
+- **`agysync doctor`**
+  Verifica la instalación de `git`, sintaxis de `config.yaml`, estado del daemon de Antigravity, integridad (`PRAGMA integrity_check`) de `conversation_summaries.db` y cada `conversations/*.db`, cobertura de `roots` y conexión al remoto de GitHub.
+
+- **`agysync version`**
+  Muestra la versión, sistema operativo y arquitectura del binario.
+
+*(Todos los subcomandos aceptan los flags globales `--config <ruta>` y `--lang <en|es|auto>` antes o después del subcomando.)*
+
+---
+
+## Estructura del repositorio de datos en GitHub
+
+```text
+antigravity-sync-data/
+├── .gitattributes
+├── manifest.json
+├── archive/
+│   └── <proyecto>/
+│       └── 2026-01-15-api-refactor-a1b2c3d4.md
+├── customizations/
+│   ├── metadata.json
+│   ├── plugins-installed.json
+│   ├── rules/
+│   │   ├── GEMINI.md
+│   │   └── AGENTS.md
+│   └── skills/
+│       └── <skill-name>/
+│           └── SKILL.md
+├── projects/
+│   └── <project_id>.json
+└── conversations/
+    └── <uuid>/
+        ├── conversation.db
+        ├── annotation.pbtxt
+        ├── summary.json
+        ├── fts.json
+        └── brain/
+```
+
+---
+
+## Solución de problemas frecuentes
+
+- **`pull` aborta indicando que Antigravity está en ejecución:**
+  Cierra todas las ventanas de Antigravity IDE / App 2.0 y sesiones de `agy` CLI (si quedó algún proceso `language_server` activo tras un cierre abrupto, termínalo antes de reintentar).
+- **Una conversación importada no aparece en la barra lateral al abrir Antigravity:**
+  Cierra Antigravity y ejecuta `agysync pull --only <uuid> --force-overwrite --refresh-hub-cache` para limpiar `agyhub_summaries_proto.pb` (queda respaldado en `backup_dir`) y que Antigravity regenere su caché de UI desde `conversation_summaries.db`.
+- **`status` o `doctor` avisa de URIs sin raíz mapeada:**
+  Agrega una nueva clave en `roots` dentro de `config.yaml` en todas tus máquinas con su ruta equivalente en cada SO y vuelve a ejecutar `push` / `pull`.
+- **Necesitas deshacer el último `pull`:**
+  Cierra Antigravity y ejecuta `agysync restore-backup latest`.
+- **Conflicto si editaste la misma conversación en dos equipos antes de sincronizar:**
+  Por defecto, `pull` conserva la versión con `last_modified_time` más reciente (`skip_local_newer`) para evitar pérdida de datos. Si quieres revisar la versión remota, léela directamente en `archive/` o usa `pull --force-overwrite --only <uuid>` si deseas quedarte con la del repositorio.

@@ -18,7 +18,10 @@ import (
 const (
 	// EnvConfigPath overrides the default config.yaml path when set.
 	EnvConfigPath = "AGYSYNC_CONFIG"
-	defaultBranch = "main"
+	// EnvLanguage overrides the configured UI language when set.
+	EnvLanguage     = "AGYSYNC_LANG"
+	defaultBranch   = "main"
+	defaultLanguage = "auto"
 )
 
 // BoolPtr returns a pointer to b.
@@ -59,6 +62,7 @@ func (s SyncOptions) MCPConfigEnabled() bool {
 // Config holds the machine-local settings for agysync (never committed to the data repo).
 type Config struct {
 	MachineName    string            `yaml:"machine_name"`
+	Language       string            `yaml:"language,omitempty"`
 	GeminiDir      string            `yaml:"gemini_dir,omitempty"`
 	AntigravityDir string            `yaml:"antigravity_dir"`
 	ConfigDir      string            `yaml:"config_dir"`
@@ -123,6 +127,7 @@ func DefaultConfig() (*Config, error) {
 
 	cfg := &Config{
 		MachineName:    host,
+		Language:       defaultLanguage,
 		GeminiDir:      filepath.Join(home, ".gemini"),
 		AntigravityDir: filepath.Join(home, ".gemini", "antigravity"),
 		ConfigDir:      filepath.Join(home, ".gemini", "config"),
@@ -154,6 +159,9 @@ func ApplyDefaults(cfg *Config) error {
 	}
 	if strings.TrimSpace(cfg.MachineName) == "" {
 		cfg.MachineName = def.MachineName
+	}
+	if strings.TrimSpace(cfg.Language) == "" {
+		cfg.Language = def.Language
 	}
 	if strings.TrimSpace(cfg.AntigravityDir) == "" {
 		cfg.AntigravityDir = def.AntigravityDir
@@ -216,6 +224,21 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+// PeekLanguage reads only the language field from a YAML config file without failing on missing files.
+func PeekLanguage(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Language string `yaml:"language"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.Language)
 }
 
 // Save writes cfg to path in YAML format, creating parent directories as needed.

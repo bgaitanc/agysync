@@ -33,6 +33,9 @@ func TestSaveLoadAndDefaults(t *testing.T) {
 	if loaded.Branch != "main" {
 		t.Fatalf("Branch = %q, want main", loaded.Branch)
 	}
+	if loaded.Language != "auto" {
+		t.Fatalf("Language = %q, want auto", loaded.Language)
+	}
 	if loaded.Sync.MaxFileSizeMB != 40 {
 		t.Fatalf("MaxFileSizeMB = %d, want 40", loaded.Sync.MaxFileSizeMB)
 	}
@@ -148,5 +151,37 @@ func TestLegacyDefaultsAndExplicitCustomizationFlags(t *testing.T) {
 	}
 	if !reloaded.Sync.MCPConfigEnabled() {
 		t.Fatalf("expected explicit include_mcp_config=true preserved")
+	}
+}
+
+func TestLanguageSaveLoadAndPeek(t *testing.T) {
+	tmp := t.TempDir()
+	esPath := filepath.Join(tmp, "es.yaml")
+	enPath := filepath.Join(tmp, "en.yaml")
+
+	if got := PeekLanguage(filepath.Join(tmp, "missing.yaml")); got != "" {
+		t.Fatalf("PeekLanguage missing = %q, want empty", got)
+	}
+
+	if err := Save(esPath, &Config{MachineName: "box", Language: "es"}); err != nil {
+		t.Fatalf("Save es failed: %v", err)
+	}
+	if err := Save(enPath, &Config{MachineName: "box", Language: "en"}); err != nil {
+		t.Fatalf("Save en failed: %v", err)
+	}
+
+	if got := PeekLanguage(esPath); got != "es" {
+		t.Fatalf("PeekLanguage es = %q, want es", got)
+	}
+	if got := PeekLanguage(enPath); got != "en" {
+		t.Fatalf("PeekLanguage en = %q, want en", got)
+	}
+
+	loaded, err := Load(esPath)
+	if err != nil {
+		t.Fatalf("Load es failed: %v", err)
+	}
+	if loaded.Language != "es" {
+		t.Fatalf("loaded.Language = %q, want es", loaded.Language)
 	}
 }

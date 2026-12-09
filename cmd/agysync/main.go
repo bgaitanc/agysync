@@ -15,6 +15,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/config"
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/gitrepo"
+	"github.com/bgaitanc/agysync/internal/i18n"
 	"github.com/bgaitanc/agysync/internal/pathmap"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
@@ -23,18 +24,55 @@ import (
 
 var version = "dev"
 
+var (
+	errConfigRequiresPath = errors.New("config flag requires a path")
+	errLangRequiresValue  = errors.New("lang flag requires a value")
+)
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 func run(args []string, in io.Reader, out, errOut io.Writer) int {
-	cfgPathOverride, rest, err := extractConfigFlag(args)
-	if err != nil {
-		fmt.Fprintf(errOut, "Error: %v\n", err)
+	cfgPathOverride, langFlag, rest, flagErr := extractGlobalFlags(args)
+
+	peekPath := cfgPathOverride
+	if peekPath == "" {
+		if p, err := config.DefaultConfigPath(); err == nil {
+			peekPath = p
+		}
+	}
+	peekLang := ""
+	if peekPath != "" {
+		peekLang = config.PeekLanguage(peekPath)
+	}
+
+	fallbackLoc, _ := i18n.Resolve("", os.Getenv(config.EnvLanguage), peekLang)
+	fallbackTr := i18n.New(fallbackLoc)
+
+	if flagErr != nil {
+		var msg string
+		switch {
+		case errors.Is(flagErr, errConfigRequiresPath):
+			msg = fallbackTr.T(i18n.KeyCLIConfigRequiresPath)
+		case errors.Is(flagErr, errLangRequiresValue):
+			msg = fallbackTr.T(i18n.KeyCLILangRequiresValue)
+		default:
+			msg = flagErr.Error()
+		}
+		fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, msg))
 		return 2
 	}
+
+	locale, langErr := i18n.Resolve(langFlag, os.Getenv(config.EnvLanguage), peekLang)
+	if langErr != nil {
+		fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, langFlag)))
+		return 2
+	}
+	tr := i18n.New(locale)
+
 	if len(rest) == 0 {
-		printUsage(out)
+		printUsage(out, tr)
 		return 0
 	}
 
@@ -43,64 +81,69 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 
 	switch sub {
 	case "-h", "--help", "help":
-		printUsage(out)
+		printUsage(out, tr)
 		return 0
 	case "version", "--version", "-v":
 		fmt.Fprintf(out, "agysync %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 		return 0
 	case "init":
-		return cmdInit(cfgPathOverride, subArgs, in, out, errOut)
+		return cmdInit(cfgPathOverride, langFlag, subArgs, in, out, errOut, tr)
 	case "status":
-		return cmdStatus(cfgPathOverride, subArgs, out, errOut)
+		return cmdStatus(cfgPathOverride, subArgs, out, errOut, tr)
 	case "push":
-		return cmdPush(cfgPathOverride, subArgs, out, errOut)
+		return cmdPush(cfgPathOverride, subArgs, out, errOut, tr)
 	case "pull":
-		return cmdPull(cfgPathOverride, subArgs, out, errOut)
+		return cmdPull(cfgPathOverride, subArgs, out, errOut, tr)
 	case "export-md":
-		return cmdExportMD(cfgPathOverride, subArgs, out, errOut)
+		return cmdExportMD(cfgPathOverride, subArgs, out, errOut, tr)
 	case "restore-backup":
-		return cmdRestoreBackup(cfgPathOverride, subArgs, out, errOut)
+		return cmdRestoreBackup(cfgPathOverride, subArgs, out, errOut, tr)
 	case "doctor":
-		return cmdDoctor(cfgPathOverride, subArgs, out, errOut)
+		return cmdDoctor(cfgPathOverride, subArgs, out, errOut, tr)
 	default:
-		fmt.Fprintf(errOut, "Subcomando desconocido: %q\n\n", sub)
-		printUsage(errOut)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIUnknownSubcommand, sub))
+		fmt.Fprintln(errOut)
+		printUsage(errOut, tr)
 		return 2
 	}
 }
 
-func printUsage(w io.Writer) {
-	fmt.Fprint(w, `agysync — Respaldo y sincronización multi-SO de conversaciones de Antigravity
-
-Uso:
-  agysync [--config <ruta>] <comando> [opciones]
-
-Comandos:
-  init            Crea config.yaml local detectando rutas de Antigravity y proyectos
-  status          Muestra estado local vs repositorio (solo lectura)
-  push            Exporta conversaciones, genera Markdown y sube cambios a GitHub
-  pull            Importa conversaciones de forma aditiva (requiere Antigravity cerrado)
-  export-md       Exporta conversaciones locales a archivos Markdown legibles
-  restore-backup  Lista o restaura un respaldo automático pre-sync
-  doctor          Verifica dependencias, integridad SQLite, rutas y acceso remoto
-  version         Muestra la versión instalada
-
-Usa "agysync <comando> --help" para ver las opciones de cada comando.
-`)
+func printUsage(w io.Writer, tr *i18n.Translator) {
+	fmt.Fprint(w, tr.T(i18n.KeyCLIUsage))
 }
 
-func extractConfigFlag(args []string) (string, []string, error) {
-	var cfgPath string
-	var out []string
+func newFlagSet(name string, headerKey i18n.Key, tr *i18n.Translator, errOut io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	fs.Usage = func() {
+		fmt.Fprintln(errOut, tr.T(headerKey))
+		fmt.Fprintln(errOut)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIOptionsHeader))
+		fs.PrintDefaults()
+	}
+	return fs
+}
+
+func parseFlags(fs *flag.FlagSet, args []string) (done bool, code int) {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return true, 0
+		}
+		return true, 2
+	}
+	return false, 0
+}
+
+func extractGlobalFlags(args []string) (cfgPath string, lang string, rest []string, err error) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			out = append(out, args[i:]...)
+			rest = append(rest, args[i:]...)
 			break
 		}
 		if a == "--config" || a == "-config" {
 			if i+1 >= len(args) {
-				return "", nil, errors.New("--config requiere una ruta")
+				return "", "", nil, errConfigRequiresPath
 			}
 			cfgPath = args[i+1]
 			i++
@@ -114,12 +157,28 @@ func extractConfigFlag(args []string) (string, []string, error) {
 			cfgPath = strings.TrimPrefix(a, "-config=")
 			continue
 		}
-		out = append(out, a)
+		if a == "--lang" || a == "-lang" {
+			if i+1 >= len(args) {
+				return "", "", nil, errLangRequiresValue
+			}
+			lang = args[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--lang=") {
+			lang = strings.TrimPrefix(a, "--lang=")
+			continue
+		}
+		if strings.HasPrefix(a, "-lang=") {
+			lang = strings.TrimPrefix(a, "-lang=")
+			continue
+		}
+		rest = append(rest, a)
 	}
-	return cfgPath, out, nil
+	return cfgPath, lang, rest, nil
 }
 
-func resolveAndLoadConfig(cfgOverride string) (*config.Config, string, error) {
+func resolveAndLoadConfig(cfgOverride string, tr *i18n.Translator) (*config.Config, string, error) {
 	p := cfgOverride
 	if p == "" {
 		var err error
@@ -130,24 +189,23 @@ func resolveAndLoadConfig(cfgOverride string) (*config.Config, string, error) {
 	}
 	cfg, err := config.Load(p)
 	if err != nil {
-		return nil, p, fmt.Errorf("%w\nEjecuta primero 'agysync init' para crear la configuración local", err)
+		return nil, p, fmt.Errorf("%w\n%s", err, tr.T(i18n.KeyCLIRunInitFirst))
 	}
 	return cfg, p, nil
 }
 
-func cmdInit(cfgOverride string, args []string, in io.Reader, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	remote := fs.String("remote", "", "URL del repositorio privado de GitHub")
-	machine := fs.String("machine", "", "Nombre identificador de este equipo")
-	repoPath := fs.String("repo-path", "", "Ruta local donde clonar el repositorio de datos")
-	branch := fs.String("branch", "", "Rama Git a usar (por defecto main)")
-	agyDir := fs.String("antigravity-dir", "", "Ruta a ~/.gemini/antigravity")
-	cfgDir := fs.String("config-dir", "", "Ruta a ~/.gemini/config")
-	nonInteractive := fs.Bool("non-interactive", false, "No preguntar por consola")
-	force := fs.Bool("force", false, "Sobreescribir config.yaml si ya existe")
-	if err := fs.Parse(args); err != nil {
-		return 2
+func cmdInit(cfgOverride, langFlag string, args []string, in io.Reader, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("init", i18n.KeyInitUsageHeader, tr, errOut)
+	remote := fs.String("remote", "", tr.T(i18n.KeyInitFlagRemote))
+	machine := fs.String("machine", "", tr.T(i18n.KeyInitFlagMachine))
+	repoPath := fs.String("repo-path", "", tr.T(i18n.KeyInitFlagRepoPath))
+	branch := fs.String("branch", "", tr.T(i18n.KeyInitFlagBranch))
+	agyDir := fs.String("antigravity-dir", "", tr.T(i18n.KeyInitFlagAgyDir))
+	cfgDir := fs.String("config-dir", "", tr.T(i18n.KeyInitFlagCfgDir))
+	nonInteractive := fs.Bool("non-interactive", false, tr.T(i18n.KeyInitFlagNonInteractive))
+	force := fs.Bool("force", false, tr.T(i18n.KeyInitFlagForce))
+	if done, code := parseFlags(fs, args); done {
+		return code
 	}
 
 	cfgPath := cfgOverride
@@ -155,22 +213,27 @@ func cmdInit(cfgOverride string, args []string, in io.Reader, out, errOut io.Wri
 		var err error
 		cfgPath, err = config.DefaultConfigPath()
 		if err != nil {
-			fmt.Fprintf(errOut, "Error: %v\n", err)
+			fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 			return 1
 		}
 	}
 
 	if _, err := os.Stat(cfgPath); err == nil && !*force {
 		if *nonInteractive {
-			fmt.Fprintf(errOut, "El archivo %s ya existe. Usa --force para sobreescribir.\n", cfgPath)
+			fmt.Fprintln(errOut, tr.T(i18n.KeyInitFileExists, cfgPath))
 			return 1
 		}
 	}
 
 	cfg, err := config.DefaultConfig()
 	if err != nil {
-		fmt.Fprintf(errOut, "Error: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
+	}
+	if strings.TrimSpace(langFlag) != "" {
+		if normLoc, ok := i18n.Normalize(langFlag); ok {
+			cfg.Language = string(normLoc)
+		}
 	}
 	if *agyDir != "" {
 		cfg.AntigravityDir = *agyDir
@@ -197,19 +260,31 @@ func cmdInit(cfgOverride string, args []string, in io.Reader, out, errOut io.Wri
 	if !*nonInteractive {
 		reader := bufio.NewReader(in)
 		if _, err := os.Stat(cfgPath); err == nil && !*force {
-			ans := promptLine(reader, out, fmt.Sprintf("Ya existe %s. ¿Sobreescribir? (s/N)", cfgPath), "n")
+			ans := promptLine(reader, out, tr.T(i18n.KeyInitPromptOverwrite, cfgPath), "n")
 			if !isAffirmative(ans) {
-				fmt.Fprintln(out, "Operación cancelada.")
+				fmt.Fprintln(out, tr.T(i18n.KeyInitCancelled))
 				return 0
 			}
 		}
-		cfg.MachineName = promptLine(reader, out, fmt.Sprintf("Nombre de este equipo [%s]", cfg.MachineName), cfg.MachineName)
-		cfg.RemoteURL = promptLine(reader, out, fmt.Sprintf("URL del repo privado en GitHub [%s]", cfg.RemoteURL), cfg.RemoteURL)
-		cfg.RepoPath = promptLine(reader, out, fmt.Sprintf("Carpeta local del repo de datos [%s]", cfg.RepoPath), cfg.RepoPath)
 
-		fmt.Fprintln(out, "\nRaíces detectadas para traducir rutas entre Linux/Windows/macOS:")
+		for {
+			langAns := promptLine(reader, out, tr.T(i18n.KeyInitPromptLanguage, cfg.Language), cfg.Language)
+			if normLoc, ok := i18n.Normalize(langAns); ok {
+				cfg.Language = string(normLoc)
+				tr = i18n.New(normLoc)
+				break
+			}
+			fmt.Fprintln(out, tr.T(i18n.KeyInitInvalidLanguage, langAns))
+		}
+
+		cfg.MachineName = promptLine(reader, out, tr.T(i18n.KeyInitPromptMachine, cfg.MachineName), cfg.MachineName)
+		cfg.RemoteURL = promptLine(reader, out, tr.T(i18n.KeyInitPromptRemoteURL, cfg.RemoteURL), cfg.RemoteURL)
+		cfg.RepoPath = promptLine(reader, out, tr.T(i18n.KeyInitPromptRepoPath, cfg.RepoPath), cfg.RepoPath)
+
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, tr.T(i18n.KeyInitDetectedRoots))
 		printRoots(out, cfg.Roots)
-		extra := promptLine(reader, out, "Agregar o ajustar raíz (formato nombre=/ruta, Enter para continuar)", "")
+		extra := promptLine(reader, out, tr.T(i18n.KeyInitPromptAddRoot), "")
 		for strings.TrimSpace(extra) != "" {
 			if k, v, ok := strings.Cut(extra, "="); ok {
 				k = strings.TrimSpace(k)
@@ -218,85 +293,88 @@ func cmdInit(cfgOverride string, args []string, in io.Reader, out, errOut io.Wri
 					cfg.Roots[k] = v
 				}
 			} else {
-				fmt.Fprintln(out, "Formato inválido. Usa nombre=/ruta (ej. source=C:/Users/brian/Source)")
+				fmt.Fprintln(out, tr.T(i18n.KeyInitInvalidRootFormat))
 			}
-			extra = promptLine(reader, out, "Otra raíz (Enter para terminar)", "")
+			extra = promptLine(reader, out, tr.T(i18n.KeyInitPromptAnotherRoot), "")
 		}
 	}
 
 	if err := config.Save(cfgPath, cfg); err != nil {
-		fmt.Fprintf(errOut, "Error guardando configuración: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyInitErrSavingConfig, err))
 		return 1
 	}
 
-	fmt.Fprintf(out, "\nConfiguración guardada en: %s\n", cfgPath)
-	fmt.Fprintln(out, "Raíces configuradas:")
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, tr.T(i18n.KeyInitSavedConfig, cfgPath))
+	fmt.Fprintln(out, tr.T(i18n.KeyInitConfiguredRoots))
 	printRoots(out, cfg.Roots)
 
 	if cfg.RemoteURL != "" && !*nonInteractive {
 		reader := bufio.NewReader(in)
-		ans := promptLine(reader, out, "¿Inicializar/clonar ahora el repositorio de datos? (S/n)", "s")
+		ans := promptLine(reader, out, tr.T(i18n.KeyInitPromptCloneRepo), "y")
 		if isAffirmative(ans) {
 			if err := gitrepo.EnsureRepo(cfg.RepoPath, cfg.RemoteURL, cfg.Branch); err != nil {
-				fmt.Fprintf(errOut, "Aviso al preparar repo: %v\n", err)
+				fmt.Fprintln(errOut, tr.T(i18n.KeyInitWarnPrepareRepo, err))
 				return 1
 			}
-			fmt.Fprintf(out, "Repositorio listo en: %s\n", cfg.RepoPath)
+			fmt.Fprintln(out, tr.T(i18n.KeyInitRepoReady, cfg.RepoPath))
 		}
 	}
 	return 0
 }
 
-func cmdStatus(cfgOverride string, args []string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	if err := fs.Parse(args); err != nil {
-		return 2
+func cmdStatus(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("status", i18n.KeyStatusUsageHeader, tr, errOut)
+	if done, code := parseFlags(fs, args); done {
+		return code
 	}
 
-	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride)
+	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride, tr)
 	if err != nil {
-		fmt.Fprintf(errOut, "Error: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
 	}
 	eng := syncer.NewEngine(cfg)
+	eng.Translator = tr
 	eng.Out = out
 	eng.Err = errOut
 
 	rep, err := eng.Status()
 	if err != nil {
-		fmt.Fprintf(errOut, "Error: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
 	}
 
-	fmt.Fprintf(out, "Equipo: %s (%s)\n", cfg.MachineName, runtime.GOOS)
-	fmt.Fprintf(out, "Config: %s\n", cfgPath)
-	fmt.Fprintf(out, "Repo datos: %s (inicializado: %v)\n", cfg.RepoPath, rep.RepoExists)
+	fmt.Fprintln(out, tr.T(i18n.KeyStatusMachine, cfg.MachineName, runtime.GOOS))
+	fmt.Fprintln(out, tr.T(i18n.KeyStatusConfig, cfgPath))
+	fmt.Fprintln(out, tr.T(i18n.KeyStatusRepoData, cfg.RepoPath, rep.RepoExists))
 	if rep.Running != nil {
-		fmt.Fprintf(out, "Estado Antigravity: EN EJECUCIÓN (%s)\n", rep.Running.Reason)
+		fmt.Fprintln(out, tr.T(i18n.KeyStatusAgyRunning, rep.Running.FormatReason(tr)))
 	} else {
-		fmt.Fprintln(out, "Estado Antigravity: cerrado")
+		fmt.Fprintln(out, tr.T(i18n.KeyStatusAgyClosed))
 	}
-	fmt.Fprintf(out, "\nResumen: %d locales | %d en repo | %d sincronizadas\n", rep.LocalCount, rep.RepoCount, rep.SyncedCount)
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, tr.T(i18n.KeyStatusSummary, rep.LocalCount, rep.RepoCount, rep.SyncedCount))
 	if c := rep.Customizations; c != nil {
-		mcpState := "desactivado"
+		mcpState := tr.T(i18n.KeyStatusDisabled)
 		if c.MCPEnabled {
-			mcpState = "activado"
+			mcpState = tr.T(i18n.KeyStatusEnabled)
 		}
-		fmt.Fprintf(out, "Personalizaciones: %d regla(s) local(es) / %d en repo | %d skill(s) locales / %d en repo | %d plugin(s) | mcp_config=%s\n",
-			len(c.LocalRules), len(c.RepoRules), len(c.LocalSkills), len(c.RepoSkills), c.PluginsCount, mcpState)
+		fmt.Fprintln(out, tr.T(i18n.KeyStatusCustomizations,
+			len(c.LocalRules), len(c.RepoRules), len(c.LocalSkills), len(c.RepoSkills), c.PluginsCount, mcpState))
 		if c.PendingPushFiles > 0 || c.PendingPullFiles > 0 {
-			fmt.Fprintf(out, "  Pendientes personalizaciones: %d por subir | %d por bajar\n", c.PendingPushFiles, c.PendingPullFiles)
+			fmt.Fprintln(out, tr.T(i18n.KeyStatusCustPending, c.PendingPushFiles, c.PendingPullFiles))
 		}
 	}
 
-	printBriefList(out, "Solo locales (pendientes de push)", rep.OnlyLocal)
-	printBriefList(out, "Solo en repo (pendientes de pull)", rep.OnlyRepo)
-	printBriefList(out, "Más recientes localmente", rep.LocalNewer)
-	printBriefList(out, "Más recientes en repo", rep.RepoNewer)
+	printBriefList(out, tr.T(i18n.KeyStatusOnlyLocal), rep.OnlyLocal, tr)
+	printBriefList(out, tr.T(i18n.KeyStatusOnlyRepo), rep.OnlyRepo, tr)
+	printBriefList(out, tr.T(i18n.KeyStatusLocalNewer), rep.LocalNewer, tr)
+	printBriefList(out, tr.T(i18n.KeyStatusRepoNewer), rep.RepoNewer, tr)
 
 	if len(rep.UnmappedURIs) > 0 {
-		fmt.Fprintln(out, "\n[AVISO] URIs sin raíz mapeada en config.yaml:")
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, tr.T(i18n.KeyStatusUnmappedURIs))
 		for _, u := range rep.UnmappedURIs {
 			fmt.Fprintf(out, "  - %s\n", u)
 		}
@@ -304,26 +382,26 @@ func cmdStatus(cfgOverride string, args []string, out, errOut io.Writer) int {
 	return 0
 }
 
-func cmdPush(cfgOverride string, args []string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("push", flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	only := fs.String("only", "", "Sincronizar solo un UUID (o prefijo único)")
-	dryRun := fs.Bool("dry-run", false, "Mostrar qué se exportaría sin escribir nada")
-	noGitPush := fs.Bool("no-git-push", false, "Hacer commit local en repo_path sin ejecutar git push")
-	includeThinking := fs.Bool("include-thinking", false, "Incluir bloques de razonamiento en los .md")
-	force := fs.Bool("force", false, "Re-exportar aunque no hayan cambiado")
-	msg := fs.String("message", "", "Mensaje personalizado para el commit Git")
-	if err := fs.Parse(args); err != nil {
-		return 2
+func cmdPush(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("push", i18n.KeyPushUsageHeader, tr, errOut)
+	only := fs.String("only", "", tr.T(i18n.KeyPushFlagOnly))
+	dryRun := fs.Bool("dry-run", false, tr.T(i18n.KeyPushFlagDryRun))
+	noGitPush := fs.Bool("no-git-push", false, tr.T(i18n.KeyPushFlagNoGitPush))
+	includeThinking := fs.Bool("include-thinking", false, tr.T(i18n.KeyPushFlagIncThinking))
+	force := fs.Bool("force", false, tr.T(i18n.KeyPushFlagForce))
+	msg := fs.String("message", "", tr.T(i18n.KeyPushFlagMessage))
+	if done, code := parseFlags(fs, args); done {
+		return code
 	}
 
-	cfg, _, err := resolveAndLoadConfig(cfgOverride)
+	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
 	if err != nil {
-		fmt.Fprintf(errOut, "Error: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
 	}
 
 	eng := syncer.NewEngine(cfg)
+	eng.Translator = tr
 	eng.Out = out
 	eng.Err = errOut
 
@@ -336,7 +414,10 @@ func cmdPush(cfgOverride string, args []string, out, errOut io.Writer) int {
 		CommitMessage:   *msg,
 	})
 	if err != nil {
-		fmt.Fprintf(errOut, "Error en push: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyPushErr, err))
+		if errors.Is(err, gitrepo.ErrGitCommitFailed) {
+			fmt.Fprintln(errOut, tr.T(i18n.KeyPushGitCommitHint))
+		}
 		return 1
 	}
 
@@ -344,17 +425,17 @@ func cmdPush(cfgOverride string, args []string, out, errOut io.Writer) int {
 	if *dryRun {
 		prefix = "[DRY-RUN] "
 	}
-	fmt.Fprintf(out, "%sPush completado: %d exportada(s), %d sin cambios, %d proyecto(s) actualizado(s).\n",
-		prefix, len(rep.Exported), len(rep.SkippedUnchanged), rep.ProjectsExported)
+	fmt.Fprintln(out, tr.T(i18n.KeyPushCompleted, prefix, len(rep.Exported), len(rep.SkippedUnchanged), rep.ProjectsExported))
 	if c := rep.Customizations; c != nil {
-		fmt.Fprintf(out, "%sPersonalizaciones: %d regla(s), %d archivo(s) de skills, plugins-manifest=%v, mcp=%v\n",
-			prefix, c.RulesExported, c.SkillFilesExported, c.PluginsManifestUpdated, c.MCPExported)
+		fmt.Fprintln(out, tr.T(i18n.KeyPushCustomizations,
+			prefix, c.RulesExported, c.SkillFilesExported, c.PluginsManifestUpdated, c.MCPExported))
 	}
 	if !*dryRun {
-		fmt.Fprintf(out, "Git commit: %v | Git push: %v\n", rep.Committed, rep.Pushed)
+		fmt.Fprintln(out, tr.T(i18n.KeyPushGitStatus, rep.Committed, rep.Pushed))
 	}
 	if len(rep.UnmappedURIs) > 0 {
-		fmt.Fprintln(out, "\n[AVISO] Algunas rutas no coincidieron con 'roots' en config.yaml:")
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, tr.T(i18n.KeyPushUnmappedURIs))
 		for _, u := range rep.UnmappedURIs {
 			fmt.Fprintf(out, "  - %s\n", u)
 		}
@@ -362,25 +443,25 @@ func cmdPush(cfgOverride string, args []string, out, errOut io.Writer) int {
 	return 0
 }
 
-func cmdPull(cfgOverride string, args []string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	only := fs.String("only", "", "Importar solo un UUID (o prefijo único)")
-	dryRun := fs.Bool("dry-run", false, "Simular pull sin modificar ~/.gemini/")
-	noBackup := fs.Bool("no-backup", false, "Omitir respaldo automático pre-sync")
-	forceOverwrite := fs.Bool("force-overwrite", false, "Sobreescribir incluso si la versión local es más reciente")
-	refreshHubCache := fs.Bool("refresh-hub-cache", false, "Eliminar agyhub_summaries_proto.pb (respaldado) para regenerar caché UI")
-	if err := fs.Parse(args); err != nil {
-		return 2
+func cmdPull(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("pull", i18n.KeyPullUsageHeader, tr, errOut)
+	only := fs.String("only", "", tr.T(i18n.KeyPullFlagOnly))
+	dryRun := fs.Bool("dry-run", false, tr.T(i18n.KeyPullFlagDryRun))
+	noBackup := fs.Bool("no-backup", false, tr.T(i18n.KeyPullFlagNoBackup))
+	forceOverwrite := fs.Bool("force-overwrite", false, tr.T(i18n.KeyPullFlagForceOver))
+	refreshHubCache := fs.Bool("refresh-hub-cache", false, tr.T(i18n.KeyPullFlagRefreshHub))
+	if done, code := parseFlags(fs, args); done {
+		return code
 	}
 
-	cfg, _, err := resolveAndLoadConfig(cfgOverride)
+	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
 	if err != nil {
-		fmt.Fprintf(errOut, "Error: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
 	}
 
 	eng := syncer.NewEngine(cfg)
+	eng.Translator = tr
 	eng.Out = out
 	eng.Err = errOut
 
@@ -392,7 +473,7 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer) int {
 		RefreshHubCache: *refreshHubCache,
 	})
 	if err != nil {
-		fmt.Fprintf(errOut, "Error en pull: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyPullErr, err))
 		return 1
 	}
 
@@ -401,20 +482,19 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer) int {
 		prefix = "[DRY-RUN] "
 	}
 	if rep.BackupPath != "" {
-		fmt.Fprintf(out, "Backup pre-sync creado en: %s\n", rep.BackupPath)
+		fmt.Fprintln(out, tr.T(i18n.KeyPullBackupCreated, rep.BackupPath))
 	}
-	fmt.Fprintf(out, "%sPull resumen: %d nuevas, %d actualizadas, %d omitidas.\n",
-		prefix, rep.ImportedCount, rep.UpdatedCount, rep.SkippedCount)
+	fmt.Fprintln(out, tr.T(i18n.KeyPullSummary, prefix, rep.ImportedCount, rep.UpdatedCount, rep.SkippedCount))
 
 	if rep.ProjectPlan != nil {
 		if len(rep.ProjectPlan.NewProjects) > 0 {
-			fmt.Fprintf(out, "%sProyectos nuevos: %d\n", prefix, len(rep.ProjectPlan.NewProjects))
+			fmt.Fprintln(out, tr.T(i18n.KeyPullNewProjects, prefix, len(rep.ProjectPlan.NewProjects)))
 			for _, p := range rep.ProjectPlan.NewProjects {
 				fmt.Fprintf(out, "  + %s (%s)\n", p.Name, p.ID)
 			}
 		}
 		if len(rep.ProjectPlan.Deduplicated) > 0 {
-			fmt.Fprintf(out, "%sProyectos deduplicados (reutilizando ID local): %d\n", prefix, len(rep.ProjectPlan.Deduplicated))
+			fmt.Fprintln(out, tr.T(i18n.KeyPullDedupProjects, prefix, len(rep.ProjectPlan.Deduplicated)))
 			for _, d := range rep.ProjectPlan.Deduplicated {
 				fmt.Fprintf(out, "  ~ %s: %s -> %s\n", d.Name, d.RemoteID, d.LocalID)
 			}
@@ -427,14 +507,13 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer) int {
 		}
 		title := act.Title
 		if title == "" {
-			title = "(sin título)"
+			title = tr.T(i18n.KeyCLIUntitled)
 		}
 		fmt.Fprintf(out, "  [%s] %s — %s (%s)\n", act.Action, act.ConversationID, title, act.Reason)
 	}
 
 	if c := rep.Customizations; c != nil && (c.ImportedCount > 0 || c.UpdatedCount > 0 || len(c.Actions) > 0) {
-		fmt.Fprintf(out, "%sPersonalizaciones: %d nuevas, %d actualizadas, %d omitidas.\n",
-			prefix, c.ImportedCount, c.UpdatedCount, c.SkippedCount)
+		fmt.Fprintln(out, tr.T(i18n.KeyPullCustomizations, prefix, c.ImportedCount, c.UpdatedCount, c.SkippedCount))
 		for _, act := range c.Actions {
 			if act.Action == customizations.ActionSkipUnchanged {
 				continue
@@ -444,10 +523,11 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer) int {
 	}
 
 	if rep.HubCacheRefreshed {
-		fmt.Fprintln(out, "Caché UI (agyhub_summaries_proto.pb) limpiado; Antigravity lo regenerará al iniciar.")
+		fmt.Fprintln(out, tr.T(i18n.KeyPullHubCacheRefreshed))
 	}
 	if len(rep.UnmappedURIs) > 0 {
-		fmt.Fprintln(out, "\n[AVISO] Algunas rutas no coincidieron con 'roots' en config.yaml:")
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, tr.T(i18n.KeyPullUnmappedURIs))
 		for _, u := range rep.UnmappedURIs {
 			fmt.Fprintf(out, "  - %s\n", u)
 		}
@@ -455,20 +535,19 @@ func cmdPull(cfgOverride string, args []string, out, errOut io.Writer) int {
 	return 0
 }
 
-func cmdExportMD(cfgOverride string, args []string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("export-md", flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	outDir := fs.String("out", "./agysync-markdown-export", "Directorio de salida para archivos Markdown")
-	only := fs.String("only", "", "Exportar solo un UUID (o prefijo único)")
-	includeThinking := fs.Bool("include-thinking", false, "Incluir bloques de razonamiento")
-	if err := fs.Parse(args); err != nil {
-		return 2
+func cmdExportMD(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("export-md", i18n.KeyExportUsageHeader, tr, errOut)
+	outDir := fs.String("out", "./agysync-markdown-export", tr.T(i18n.KeyExportFlagOut))
+	only := fs.String("only", "", tr.T(i18n.KeyExportFlagOnly))
+	includeThinking := fs.Bool("include-thinking", false, tr.T(i18n.KeyExportFlagIncThinking))
+	if done, code := parseFlags(fs, args); done {
+		return code
 	}
 
 	var cfg *config.Config
 	var err error
 	if cfgOverride != "" {
-		cfg, _, err = resolveAndLoadConfig(cfgOverride)
+		cfg, _, err = resolveAndLoadConfig(cfgOverride, tr)
 	} else {
 		p, pErr := config.DefaultConfigPath()
 		if pErr == nil {
@@ -482,34 +561,34 @@ func cmdExportMD(cfgOverride string, args []string, out, errOut io.Writer) int {
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(errOut, "Error: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
 	}
 
 	eng := syncer.NewEngine(cfg)
+	eng.Translator = tr
 	eng.Out = out
 	eng.Err = errOut
 
 	paths, err := eng.ExportMarkdownOnly(*outDir, *only, *includeThinking)
 	if err != nil {
-		fmt.Fprintf(errOut, "Error exportando Markdown: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyExportErr, err))
 		return 1
 	}
-	fmt.Fprintf(out, "Exportados %d archivo(s) Markdown en %s\n", len(paths), *outDir)
+	fmt.Fprintln(out, tr.T(i18n.KeyExportDone, len(paths), *outDir))
 	return 0
 }
 
-func cmdRestoreBackup(cfgOverride string, args []string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("restore-backup", flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	keepCreated := fs.Bool("keep-created", false, "Mantener archivos nuevos creados durante ese pull")
-	if err := fs.Parse(args); err != nil {
-		return 2
+func cmdRestoreBackup(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("restore-backup", i18n.KeyBackupUsageHeader, tr, errOut)
+	keepCreated := fs.Bool("keep-created", false, tr.T(i18n.KeyBackupFlagKeepCreated))
+	if done, code := parseFlags(fs, args); done {
+		return code
 	}
 
-	cfg, _, err := resolveAndLoadConfig(cfgOverride)
+	cfg, _, err := resolveAndLoadConfig(cfgOverride, tr)
 	if err != nil {
-		fmt.Fprintf(errOut, "Error: %v\n", err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
 		return 1
 	}
 
@@ -517,23 +596,23 @@ func cmdRestoreBackup(cfgOverride string, args []string, out, errOut io.Writer) 
 	if len(pos) == 0 || pos[0] == "list" {
 		list, err := safety.ListBackups(cfg.BackupDir)
 		if err != nil {
-			fmt.Fprintf(errOut, "Error listando backups: %v\n", err)
+			fmt.Fprintln(errOut, tr.T(i18n.KeyBackupErrList, err))
 			return 1
 		}
 		if len(list) == 0 {
-			fmt.Fprintf(out, "No hay backups pre-sync en %s\n", cfg.BackupDir)
+			fmt.Fprintln(out, tr.T(i18n.KeyBackupNoneFound, cfg.BackupDir))
 			return 0
 		}
-		fmt.Fprintf(out, "Backups disponibles en %s:\n", cfg.BackupDir)
+		fmt.Fprintln(out, tr.T(i18n.KeyBackupAvailable, cfg.BackupDir))
 		for _, b := range list {
-			fmt.Fprintf(out, "  - %s  (%s, %d elementos)\n", b.Timestamp, b.CreatedAt.Format("2006-01-02 15:04:05 UTC"), b.FileCount)
+			fmt.Fprintln(out, tr.T(i18n.KeyBackupItem, b.Timestamp, b.CreatedAt.Format("2006-01-02 15:04:05 UTC"), b.FileCount))
 		}
 		return 0
 	}
 
 	info, err := safety.CheckAntigravityRunning(cfg.AntigravityDir)
 	if err == nil && info != nil {
-		fmt.Fprintf(errOut, "Error: Antigravity está en ejecución (%s). Ciérralo antes de restaurar.\n", info.Reason)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyBackupErrAgyRunning, info.FormatReason(tr)))
 		return 1
 	}
 
@@ -542,7 +621,7 @@ func cmdRestoreBackup(cfgOverride string, args []string, out, errOut io.Writer) 
 	if target == "latest" {
 		list, err := safety.ListBackups(cfg.BackupDir)
 		if err != nil || len(list) == 0 {
-			fmt.Fprintf(errOut, "Error: no hay backups disponibles para restaurar.\n")
+			fmt.Fprintln(errOut, tr.T(i18n.KeyBackupErrNoneToRest))
 			return 1
 		}
 		backupPath = list[0].Path
@@ -551,62 +630,69 @@ func cmdRestoreBackup(cfgOverride string, args []string, out, errOut io.Writer) 
 	}
 
 	if err := safety.RestoreBackup(backupPath, !*keepCreated); err != nil {
-		fmt.Fprintf(errOut, "Error restaurando %s: %v\n", backupPath, err)
+		fmt.Fprintln(errOut, tr.T(i18n.KeyBackupErrRestore, backupPath, err))
 		return 1
 	}
-	fmt.Fprintf(out, "Respaldo restaurado exitosamente desde %s\n", backupPath)
+	fmt.Fprintln(out, tr.T(i18n.KeyBackupRestored, backupPath))
 	return 0
 }
 
-func cmdDoctor(cfgOverride string, args []string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	if err := fs.Parse(args); err != nil {
-		return 2
+func cmdDoctor(cfgOverride string, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+	fs := newFlagSet("doctor", i18n.KeyDoctorUsageHeader, tr, errOut)
+	if done, code := parseFlags(fs, args); done {
+		return code
 	}
 
 	hasError := false
-	okf := func(format string, a ...any) { fmt.Fprintf(out, "[OK]     "+format+"\n", a...) }
-	warnf := func(format string, a ...any) { fmt.Fprintf(out, "[AVISO]  "+format+"\n", a...) }
-	errf := func(format string, a ...any) { hasError = true; fmt.Fprintf(out, "[ERROR]  "+format+"\n", a...) }
+	okf := func(key i18n.Key, a ...any) { fmt.Fprintln(out, tr.T(i18n.KeyDoctorTagOK)+tr.T(key, a...)) }
+	warnf := func(key i18n.Key, a ...any) { fmt.Fprintln(out, tr.T(i18n.KeyDoctorTagWarn)+tr.T(key, a...)) }
+	errf := func(key i18n.Key, a ...any) {
+		hasError = true
+		fmt.Fprintln(out, tr.T(i18n.KeyDoctorTagError)+tr.T(key, a...))
+	}
 
 	if gitVer, err := gitrepo.CheckGitInstalled(); err != nil {
-		errf("git: %v", err)
+		errf(i18n.KeyDoctorGitErr, err)
 	} else {
-		okf("git instalado: %s", gitVer)
+		okf(i18n.KeyDoctorGitOK, gitVer)
 	}
 
-	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride)
+	cfg, cfgPath, err := resolveAndLoadConfig(cfgOverride, tr)
 	if err != nil {
-		errf("config: %v", err)
+		errf(i18n.KeyDoctorCfgErr, err)
 		return 1
 	}
-	okf("config cargada: %s (máquina=%s)", cfgPath, cfg.MachineName)
+	okf(i18n.KeyDoctorCfgOK, cfgPath, cfg.MachineName, tr.Locale())
+	if strings.TrimSpace(cfg.Language) != "" {
+		if _, ok := i18n.Normalize(cfg.Language); !ok {
+			warnf(i18n.KeyDoctorLangInvalid, cfg.Language, tr.Locale())
+		}
+	}
 
 	if st, err := os.Stat(cfg.AntigravityDir); err != nil || !st.IsDir() {
-		errf("antigravity_dir no encontrado: %s", cfg.AntigravityDir)
+		errf(i18n.KeyDoctorAgyDirMissing, cfg.AntigravityDir)
 	} else {
-		okf("antigravity_dir: %s", cfg.AntigravityDir)
+		okf(i18n.KeyDoctorAgyDirOK, cfg.AntigravityDir)
 	}
 
 	if info, err := safety.CheckAntigravityRunning(cfg.AntigravityDir); err != nil {
-		warnf("no se pudo comprobar daemon: %v", err)
+		warnf(i18n.KeyDoctorDaemonErr, err)
 	} else if info != nil {
-		warnf("Antigravity está ejecutándose (%s) — ciérralo antes de hacer pull", info.Reason)
+		warnf(i18n.KeyDoctorDaemonRunning, info.FormatReason(tr))
 	} else {
-		okf("Antigravity cerrado (listo para push o pull)")
+		okf(i18n.KeyDoctorDaemonClosed)
 	}
 
 	sumDB := filepath.Join(cfg.AntigravityDir, "conversation_summaries.db")
 	if _, err := os.Stat(sumDB); err == nil {
 		if err := store.CheckIntegrity(sumDB); err != nil {
-			errf("conversation_summaries.db: %v", err)
+			errf(i18n.KeyDoctorSumDBErr, err)
 		} else {
 			sums, err := store.ReadAllSummaries(sumDB)
 			if err != nil {
-				errf("leer conversation_summaries.db: %v", err)
+				errf(i18n.KeyDoctorSumDBReadErr, err)
 			} else {
-				okf("conversation_summaries.db íntegra (%d conversaciones)", len(sums))
+				okf(i18n.KeyDoctorSumDBOK, len(sums))
 				mapper := pathmap.New(cfg.Roots, "")
 				for _, s := range sums {
 					for _, u := range s.WorkspaceURIs {
@@ -614,14 +700,14 @@ func cmdDoctor(cfgOverride string, args []string, out, errOut io.Writer) int {
 					}
 				}
 				if unmapped := mapper.Unmapped(); len(unmapped) > 0 {
-					warnf("%d URI(s) sin raíz en config.yaml (ej: %s)", len(unmapped), unmapped[0])
+					warnf(i18n.KeyDoctorURIsUnmapped, len(unmapped), unmapped[0])
 				} else {
-					okf("todas las URIs de workspace coinciden con 'roots'")
+					okf(i18n.KeyDoctorURIsOK)
 				}
 			}
 		}
 	} else {
-		warnf("conversation_summaries.db aún no existe en %s", sumDB)
+		warnf(i18n.KeyDoctorSumDBMissing, sumDB)
 	}
 
 	// Check individual conversation DB integrity (read-only PRAGMA integrity_check).
@@ -635,11 +721,11 @@ func cmdDoctor(cfgOverride string, args []string, out, errOut io.Writer) int {
 			totalDB++
 			if err := store.CheckIntegrity(filepath.Join(convsDir, ent.Name())); err != nil {
 				badDB++
-				errf("DB corrupta %s: %v", ent.Name(), err)
+				errf(i18n.KeyDoctorConvDBCorrupt, ent.Name(), err)
 			}
 		}
 		if badDB == 0 {
-			okf("conversaciones SQLite verificadas: %d/%d íntegras", totalDB, totalDB)
+			okf(i18n.KeyDoctorConvDBOK, totalDB, totalDB)
 		}
 	}
 
@@ -654,12 +740,13 @@ func cmdDoctor(cfgOverride string, args []string, out, errOut io.Writer) int {
 		IncludePluginsManifest: cfg.Sync.PluginsManifestEnabled(),
 		IncludeMCPConfig:       cfg.Sync.MCPConfigEnabled(),
 		MaxFileSizeBytes:       int64(cfg.Sync.MaxFileSizeMB) * 1024 * 1024,
+		Translator:             tr,
 	}); err == nil {
-		mcpMode := "desactivado"
+		mcpMode := tr.T(i18n.KeyStatusDisabled)
 		if cfg.Sync.MCPConfigEnabled() {
-			mcpMode = "activado"
+			mcpMode = tr.T(i18n.KeyStatusEnabled)
 		}
-		okf("personalizaciones globales: reglas=%v | skills=%d (%s) | plugins=%d | mcp_config=%s",
+		okf(i18n.KeyDoctorCustOK,
 			custSt.LocalRules, len(custSt.LocalSkills), strings.Join(custSt.LocalSkills, ", "), custSt.PluginsCount, mcpMode)
 	}
 
@@ -667,15 +754,15 @@ func cmdDoctor(cfgOverride string, args []string, out, errOut io.Writer) int {
 	if _, err := os.Stat(filepath.Join(cfg.RepoPath, ".git")); err == nil {
 		if gitrepo.HasRemote(cfg.RepoPath, "origin") {
 			if err := gitrepo.CheckRemoteAccess(cfg.RepoPath); err != nil {
-				warnf("remoto Git no accesible (%s): %v", cfg.RemoteURL, err)
+				warnf(i18n.KeyDoctorRemoteErr, cfg.RemoteURL, err)
 			} else {
-				okf("conexión remota GitHub verificada (%s)", cfg.RepoPath)
+				okf(i18n.KeyDoctorRemoteOK, cfg.RepoPath)
 			}
 		} else {
-			warnf("repo local sin remoto 'origin': %s", cfg.RepoPath)
+			warnf(i18n.KeyDoctorNoOrigin, cfg.RepoPath)
 		}
 	} else {
-		warnf("repo_path aún no clonado: %s (se clonará en el primer push/pull)", cfg.RepoPath)
+		warnf(i18n.KeyDoctorRepoNotCloned, cfg.RepoPath)
 	}
 
 	if hasError {
@@ -713,7 +800,7 @@ func printRoots(w io.Writer, roots map[string]string) {
 	}
 }
 
-func printBriefList(w io.Writer, heading string, items []syncer.ConvBrief) {
+func printBriefList(w io.Writer, heading string, items []syncer.ConvBrief, tr *i18n.Translator) {
 	if len(items) == 0 {
 		return
 	}
@@ -721,8 +808,8 @@ func printBriefList(w io.Writer, heading string, items []syncer.ConvBrief) {
 	for _, it := range items {
 		title := it.Title
 		if title == "" {
-			title = "(sin título)"
+			title = tr.T(i18n.KeyCLIUntitled)
 		}
-		fmt.Fprintf(w, "  - %s  %s (pasos=%d)\n", it.ID, title, it.StepCount)
+		fmt.Fprintf(w, "  - %s  %s (%s)\n", it.ID, title, tr.T(i18n.KeyStatusSteps, it.StepCount))
 	}
 }

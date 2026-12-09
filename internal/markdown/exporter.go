@@ -72,7 +72,7 @@ func ExportConversation(opts ExportOptions) (string, error) {
 		title = strings.TrimSpace(opts.Summary.Title)
 	}
 	if title == "" {
-		title = "Conversación " + uuidShort(cid)
+		title = "Conversation " + uuidShort(cid)
 	}
 
 	events, err := loadTranscriptEvents(opts.BrainDir)
@@ -90,11 +90,11 @@ func ExportConversation(opts ExportOptions) (string, error) {
 	datePrefix := resolveDatePrefix(createdAt, opts.Summary.LastModifiedTime)
 	projName := strings.TrimSpace(opts.ProjectName)
 	if projName == "" {
-		projName = "sin-proyecto"
+		projName = "no-project"
 	}
 
-	projSlug := SanitizeSlug(projName, 40, "sin-proyecto")
-	titleSlug := SanitizeSlug(title, 50, "conversacion")
+	projSlug := SanitizeSlug(projName, 40, "no-project")
+	titleSlug := SanitizeSlug(title, 50, "conversation")
 	shortID := uuidShort(cid)
 
 	fileName := fmt.Sprintf("%s-%s-%s.md", datePrefix, titleSlug, shortID)
@@ -122,11 +122,11 @@ func ExportConversation(opts ExportOptions) (string, error) {
 	b.WriteString("---\n\n")
 	fmt.Fprintf(&b, "# %s\n\n", title)
 	if opts.ProjectName != "" {
-		fmt.Fprintf(&b, "- **Proyecto:** `%s`\n", opts.ProjectName)
+		fmt.Fprintf(&b, "- **Project:** `%s`\n", opts.ProjectName)
 	}
 	fmt.Fprintf(&b, "- **ID:** `%s`\n", cid)
 	if opts.Summary.LastModifiedTime != "" {
-		fmt.Fprintf(&b, "- **Última actualización:** %s\n", opts.Summary.LastModifiedTime)
+		fmt.Fprintf(&b, "- **Last updated:** %s\n", opts.Summary.LastModifiedTime)
 	}
 	b.WriteString("\n---\n\n")
 
@@ -135,13 +135,13 @@ func ExportConversation(opts ExportOptions) (string, error) {
 		switch ev.Type {
 		case "USER_INPUT":
 			renderedTurns++
-			writeHeader(&b, "Usuario", ev.CreatedAt, "")
+			writeHeader(&b, "User", ev.CreatedAt, "")
 			if strings.TrimSpace(ev.Content) != "" {
 				b.WriteString(strings.TrimSpace(ev.Content))
 				b.WriteString("\n\n")
 			}
 			if len(ev.Media) > 0 {
-				b.WriteString("**Adjuntos:**\n")
+				b.WriteString("**Attachments:**\n")
 				for _, m := range ev.Media {
 					fmt.Fprintf(&b, "- `%s` (%s)\n", m.URI, m.MimeType)
 				}
@@ -155,14 +155,14 @@ func ExportConversation(opts ExportOptions) (string, error) {
 				continue
 			}
 			renderedTurns++
-			writeHeader(&b, "Asistente", ev.CreatedAt, ev.Model)
+			writeHeader(&b, "Assistant", ev.CreatedAt, ev.Model)
 			if hasThinking {
-				b.WriteString("<details>\n<summary>Razonamiento</summary>\n\n")
+				b.WriteString("<details>\n<summary>Thinking</summary>\n\n")
 				b.WriteString(strings.TrimSpace(ev.Thinking))
 				b.WriteString("\n\n</details>\n\n")
 			}
 			if hasTools {
-				fmt.Fprintf(&b, "<details>\n<summary>Herramientas (%d)</summary>\n\n", len(ev.ToolCalls))
+				fmt.Fprintf(&b, "<details>\n<summary>Tools (%d)</summary>\n\n", len(ev.ToolCalls))
 				for _, tc := range ev.ToolCalls {
 					summary := summarizeToolArgs(tc.Args)
 					if summary != "" {
@@ -189,11 +189,11 @@ func ExportConversation(opts ExportOptions) (string, error) {
 
 	if renderedTurns == 0 {
 		if preview := strings.TrimSpace(opts.Summary.Preview); preview != "" {
-			b.WriteString("## Resumen\n\n")
+			b.WriteString("## Summary\n\n")
 			b.WriteString(preview)
 			b.WriteString("\n")
 		} else {
-			b.WriteString("_Sin transcript legible disponible para esta conversación._\n")
+			b.WriteString("_No readable transcript available for this conversation._\n")
 		}
 	}
 
@@ -284,7 +284,7 @@ func summarizeToolArgs(args map[string]any) string {
 	var parts []string
 	for _, k := range keys {
 		if len(parts) >= 3 {
-			parts = append(parts, fmt.Sprintf("+%d más", len(keys)-3))
+			parts = append(parts, fmt.Sprintf("+%d more", len(keys)-3))
 			break
 		}
 		valStr := fmt.Sprint(args[k])

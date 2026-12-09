@@ -2,11 +2,19 @@ package gitrepo
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+)
+
+var (
+	// ErrNoOriginRemote indicates the repository has no "origin" remote configured.
+	ErrNoOriginRemote = errors.New("no 'origin' remote configured")
+	// ErrGitCommitFailed indicates git commit failed (often due to missing user.name/user.email).
+	ErrGitCommitFailed = errors.New("git commit failed")
 )
 
 const gitAttributesContent = `*.db binary
@@ -143,7 +151,7 @@ func CommitAndPush(repoPath, branch, message string, doPush bool) (bool, error) 
 			message = "agysync: sync conversations"
 		}
 		if _, err := runGit(repoPath, "commit", "-m", message); err != nil {
-			return false, fmt.Errorf("git commit (verifica git config user.name y user.email): %w", err)
+			return false, fmt.Errorf("%w (check git config user.name and user.email): %w", ErrGitCommitFailed, err)
 		}
 		committed = true
 	}
@@ -158,7 +166,7 @@ func CommitAndPush(repoPath, branch, message string, doPush bool) (bool, error) 
 // CheckRemoteAccess verifies remote connectivity using git ls-remote.
 func CheckRemoteAccess(repoPath string) error {
 	if !HasRemote(repoPath, "origin") {
-		return fmt.Errorf("no hay remoto 'origin' configurado en %s", repoPath)
+		return fmt.Errorf("%w in %s", ErrNoOriginRemote, repoPath)
 	}
 	_, err := runGit(repoPath, "ls-remote", "--heads", "origin")
 	return err

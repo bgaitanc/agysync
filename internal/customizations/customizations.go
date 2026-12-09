@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/bgaitanc/agysync/internal/i18n"
 )
 
 const (
@@ -34,6 +36,14 @@ type Options struct {
 	IncludeMCPConfig       bool
 	MaxFileSizeBytes       int64
 	ForceOverwrite         bool
+	Translator             *i18n.Translator
+}
+
+func (o Options) tr() *i18n.Translator {
+	if o.Translator != nil {
+		return o.Translator
+	}
+	return i18n.Default()
 }
 
 // ActionKind classifies the pull action for a customization file.
@@ -302,7 +312,7 @@ func Pull(opts Options, dryRun bool) (*PullResult, error) {
 			remoteTime = m.UpdatedAt
 		}
 
-		action, reason := classifyLocalFile(cand.localPath, repoSum, remoteTime, opts.ForceOverwrite)
+		action, reason := classifyLocalFile(cand.localPath, repoSum, remoteTime, opts.ForceOverwrite, opts.tr())
 		res.Actions = append(res.Actions, FileAction{
 			Category:  cand.category,
 			RelPath:   cand.relKey,
@@ -485,8 +495,7 @@ func syncFileToRepo(src, dst, relKey string, opts Options, meta *MetadataStore, 
 	}
 	if opts.MaxFileSizeBytes > 0 && info.Size() > opts.MaxFileSizeBytes {
 		if errOut != nil {
-			fmt.Fprintf(errOut, "[aviso] personalización omitida por tamaño (%.1f MB > límite): %s\n",
-				float64(info.Size())/(1024*1024), src)
+			fmt.Fprintln(errOut, opts.tr().T(i18n.KeyCustSkippedOversized, float64(info.Size())/(1024*1024), src))
 		}
 		return false, true, nil
 	}
@@ -541,25 +550,28 @@ func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, 
 	}
 }
 
-func classifyLocalFile(localPath, repoSum string, remoteTime time.Time, force bool) (ActionKind, string) {
+func classifyLocalFile(localPath, repoSum string, remoteTime time.Time, force bool, tr *i18n.Translator) (ActionKind, string) {
+	if tr == nil {
+		tr = i18n.Default()
+	}
 	st, err := os.Stat(localPath)
 	if os.IsNotExist(err) {
-		return ActionImport, "nuevo archivo"
+		return ActionImport, tr.T(i18n.KeyCustReasonNewFile)
 	}
 	if err != nil {
-		return ActionSkipLocalNewer, fmt.Sprintf("error leyendo local: %v", err)
+		return ActionSkipLocalNewer, tr.T(i18n.KeyCustReasonReadErr, err)
 	}
 	localData, err := os.ReadFile(localPath)
 	if err == nil && sha256Hex(localData) == repoSum {
-		return ActionSkipUnchanged, "sin cambios"
+		return ActionSkipUnchanged, tr.T(i18n.KeyCustReasonUnchanged)
 	}
 	if force {
-		return ActionUpdate, "forzado (--force-overwrite)"
+		return ActionUpdate, tr.T(i18n.KeyCustReasonForced)
 	}
 	if !remoteTime.IsZero() && remoteTime.After(st.ModTime().UTC()) {
-		return ActionUpdate, "remoto más reciente"
+		return ActionUpdate, tr.T(i18n.KeyCustReasonRemoteNewer)
 	}
-	return ActionSkipLocalNewer, "local más reciente"
+	return ActionSkipLocalNewer, tr.T(i18n.KeyCustReasonLocalNewer)
 }
 
 func collectLocalPlugins(configDir string) ([]PluginEntry, error) {

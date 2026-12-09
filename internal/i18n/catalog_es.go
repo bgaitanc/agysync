@@ -1,0 +1,189 @@
+package i18n
+
+var catalogEs = map[Key]string{
+	// CLI general & global flags
+	KeyCLIErrorPrefix:        "Error: %v",
+	KeyCLIConfigRequiresPath: "--config requiere una ruta",
+	KeyCLILangRequiresValue:  "--lang requiere un código de idioma (en, es, auto)",
+	KeyCLIUnsupportedLang:    "idioma no soportado %q (soportados: en, es, auto)",
+	KeyCLIUnknownSubcommand:  "Subcomando desconocido: %q",
+	KeyCLIUsage: `agysync — Respaldo y sincronización multi-SO de conversaciones de Antigravity
+
+Uso:
+  agysync [--config <ruta>] [--lang <en|es|auto>] <comando> [opciones]
+
+Comandos:
+  init            Crea config.yaml local detectando rutas de Antigravity y proyectos
+  status          Muestra estado local vs. repositorio (solo lectura)
+  push            Exporta conversaciones, genera Markdown y sube cambios a GitHub
+  pull            Importa conversaciones de forma aditiva (requiere Antigravity cerrado)
+  export-md       Exporta conversaciones locales a archivos Markdown legibles
+  restore-backup  Lista o restaura un respaldo automático pre-sync
+  doctor          Verifica dependencias, integridad SQLite, rutas y acceso remoto
+  version         Muestra la versión instalada
+
+Usa "agysync <comando> --help" para ver las opciones de cada comando.
+`,
+	KeyCLIRunInitFirst:  "Ejecuta primero 'agysync init' para crear la configuración local",
+	KeyCLIOptionsHeader: "Opciones:",
+	KeyCLIWarningPrefix: "[AVISO]",
+	KeyCLIUntitled:      "(sin título)",
+
+	// init command
+	KeyInitUsageHeader:        "Uso: agysync init [opciones]\n\nCrea config.yaml local detectando rutas de Antigravity y proyectos.",
+	KeyInitFlagRemote:         "URL del repositorio privado de GitHub",
+	KeyInitFlagMachine:        "Nombre identificador de este equipo",
+	KeyInitFlagRepoPath:       "Ruta local donde clonar el repositorio de datos",
+	KeyInitFlagBranch:         "Rama Git a usar (por defecto main)",
+	KeyInitFlagAgyDir:         "Ruta a ~/.gemini/antigravity",
+	KeyInitFlagCfgDir:         "Ruta a ~/.gemini/config",
+	KeyInitFlagNonInteractive: "No preguntar por consola",
+	KeyInitFlagForce:          "Sobreescribir config.yaml si ya existe",
+	KeyInitFileExists:         "El archivo %s ya existe. Usa --force para sobreescribir.",
+	KeyInitPromptOverwrite:    "Ya existe %s. ¿Sobreescribir? (s/N)",
+	KeyInitCancelled:          "Operación cancelada.",
+	KeyInitPromptLanguage:     "Idioma del CLI / Language (en/es/auto) [%s]",
+	KeyInitInvalidLanguage:    "Idioma no soportado %q. Usa en, es o auto.",
+	KeyInitPromptMachine:      "Nombre de este equipo [%s]",
+	KeyInitPromptRemoteURL:    "URL del repo privado en GitHub [%s]",
+	KeyInitPromptRepoPath:     "Carpeta local del repo de datos [%s]",
+	KeyInitDetectedRoots:      "Raíces detectadas para traducir rutas entre Linux/Windows/macOS:",
+	KeyInitPromptAddRoot:      "Agregar o ajustar raíz (formato nombre=/ruta, Enter para continuar)",
+	KeyInitInvalidRootFormat:  "Formato inválido. Usa nombre=/ruta (ej. projects=/home/user/projects o projects=C:/Users/user/Projects)",
+	KeyInitPromptAnotherRoot:  "Otra raíz (Enter para terminar)",
+	KeyInitErrSavingConfig:    "Error guardando configuración: %v",
+	KeyInitSavedConfig:        "Configuración guardada en: %s",
+	KeyInitConfiguredRoots:    "Raíces configuradas:",
+	KeyInitPromptCloneRepo:    "¿Inicializar/clonar ahora el repositorio de datos? (S/n)",
+	KeyInitWarnPrepareRepo:    "Aviso al preparar repo: %v",
+	KeyInitRepoReady:          "Repositorio listo en: %s",
+
+	// status command
+	KeyStatusUsageHeader:    "Uso: agysync status [opciones]\n\nMuestra estado local vs. repositorio (solo lectura).",
+	KeyStatusMachine:        "Equipo: %s (%s)",
+	KeyStatusConfig:         "Config: %s",
+	KeyStatusRepoData:       "Repo datos: %s (inicializado: %v)",
+	KeyStatusAgyRunning:     "Estado Antigravity: EN EJECUCIÓN (%s)",
+	KeyStatusAgyClosed:      "Estado Antigravity: cerrado",
+	KeyStatusSummary:        "Resumen: %d locales | %d en repo | %d sincronizadas",
+	KeyStatusEnabled:        "activado",
+	KeyStatusDisabled:       "desactivado",
+	KeyStatusCustomizations: "Personalizaciones: %d regla(s) local(es) / %d en repo | %d skill(s) locales / %d en repo | %d plugin(s) | mcp_config=%s",
+	KeyStatusCustPending:    "  Pendientes personalizaciones: %d por subir | %d por bajar",
+	KeyStatusOnlyLocal:      "Solo locales (pendientes de push)",
+	KeyStatusOnlyRepo:       "Solo en repo (pendientes de pull)",
+	KeyStatusLocalNewer:     "Más recientes localmente",
+	KeyStatusRepoNewer:      "Más recientes en repo",
+	KeyStatusSteps:          "pasos=%d",
+	KeyStatusUnmappedURIs:   "[AVISO] URIs sin raíz mapeada en config.yaml:",
+
+	// push command
+	KeyPushUsageHeader:     "Uso: agysync push [opciones]\n\nExporta conversaciones, genera Markdown y sube cambios a GitHub.",
+	KeyPushFlagOnly:        "Sincronizar solo un UUID (o prefijo único)",
+	KeyPushFlagDryRun:      "Mostrar qué se exportaría sin escribir nada",
+	KeyPushFlagNoGitPush:   "Hacer commit local en repo_path sin ejecutar git push",
+	KeyPushFlagIncThinking: "Incluir bloques de razonamiento en los .md",
+	KeyPushFlagForce:       "Re-exportar aunque no hayan cambiado",
+	KeyPushFlagMessage:     "Mensaje personalizado para el commit Git",
+	KeyPushErr:             "Error en push: %v",
+	KeyPushGitCommitHint:   "Sugerencia: verifica que git config user.name y user.email estén configurados.",
+	KeyPushCompleted:       "%sPush completado: %d exportada(s), %d sin cambios, %d proyecto(s) actualizado(s).",
+	KeyPushCustomizations:  "%sPersonalizaciones: %d regla(s), %d archivo(s) de skills, plugins-manifest=%v, mcp=%v",
+	KeyPushGitStatus:       "Git commit: %v | Git push: %v",
+	KeyPushUnmappedURIs:    "[AVISO] Algunas rutas no coincidieron con 'roots' en config.yaml:",
+
+	// pull command
+	KeyPullUsageHeader:       "Uso: agysync pull [opciones]\n\nImporta conversaciones de forma aditiva (requiere Antigravity cerrado).",
+	KeyPullFlagOnly:          "Importar solo un UUID (o prefijo único)",
+	KeyPullFlagDryRun:        "Simular pull sin modificar ~/.gemini/",
+	KeyPullFlagNoBackup:      "Omitir respaldo automático pre-sync",
+	KeyPullFlagForceOver:     "Sobreescribir incluso si la versión local es más reciente",
+	KeyPullFlagRefreshHub:    "Eliminar agyhub_summaries_proto.pb (respaldado) para regenerar caché UI",
+	KeyPullErr:               "Error en pull: %v",
+	KeyPullBackupCreated:     "Backup pre-sync creado en: %s",
+	KeyPullSummary:           "%sPull resumen: %d nuevas, %d actualizadas, %d omitidas.",
+	KeyPullNewProjects:       "%sProyectos nuevos: %d",
+	KeyPullDedupProjects:     "%sProyectos deduplicados (reutilizando ID local): %d",
+	KeyPullCustomizations:    "%sPersonalizaciones: %d nuevas, %d actualizadas, %d omitidas.",
+	KeyPullHubCacheRefreshed: "Caché UI (agyhub_summaries_proto.pb) limpiado; Antigravity lo regenerará al iniciar.",
+	KeyPullUnmappedURIs:      "[AVISO] Algunas rutas no coincidieron con 'roots' en config.yaml:",
+
+	// export-md command
+	KeyExportUsageHeader:     "Uso: agysync export-md [opciones]\n\nExporta conversaciones locales a archivos Markdown legibles.",
+	KeyExportFlagOut:         "Directorio de salida para archivos Markdown",
+	KeyExportFlagOnly:        "Exportar solo un UUID (o prefijo único)",
+	KeyExportFlagIncThinking: "Incluir bloques de razonamiento",
+	KeyExportErr:             "Error exportando Markdown: %v",
+	KeyExportDone:            "Exportados %d archivo(s) Markdown en %s",
+
+	// restore-backup command
+	KeyBackupUsageHeader:     "Uso: agysync restore-backup [opciones] [list | <timestamp> | latest]\n\nLista o restaura un respaldo automático pre-sync.",
+	KeyBackupFlagKeepCreated: "Mantener archivos nuevos creados durante ese pull",
+	KeyBackupErrList:         "Error listando backups: %v",
+	KeyBackupNoneFound:       "No hay backups pre-sync en %s",
+	KeyBackupAvailable:       "Backups disponibles en %s:",
+	KeyBackupItem:            "  - %s  (%s, %d elementos)",
+	KeyBackupErrAgyRunning:   "Error: Antigravity está en ejecución (%s). Ciérralo antes de restaurar.",
+	KeyBackupErrNoneToRest:   "Error: no hay backups disponibles para restaurar.",
+	KeyBackupErrRestore:      "Error restaurando %s: %v",
+	KeyBackupRestored:        "Respaldo restaurado exitosamente desde %s",
+
+	// doctor command
+	KeyDoctorUsageHeader:   "Uso: agysync doctor [opciones]\n\nVerifica dependencias, integridad SQLite, rutas y acceso remoto.",
+	KeyDoctorTagOK:         "[OK]     ",
+	KeyDoctorTagWarn:       "[AVISO]  ",
+	KeyDoctorTagError:      "[ERROR]  ",
+	KeyDoctorGitErr:        "git: %v",
+	KeyDoctorGitOK:         "git instalado: %s",
+	KeyDoctorCfgErr:        "config: %v",
+	KeyDoctorCfgOK:         "config cargada: %s (máquina=%s, idioma=%s)",
+	KeyDoctorLangInvalid:   "idioma no soportado %q en config.yaml; usando %s (soportados: en, es, auto)",
+	KeyDoctorAgyDirMissing: "antigravity_dir no encontrado: %s",
+	KeyDoctorAgyDirOK:      "antigravity_dir: %s",
+	KeyDoctorDaemonErr:     "no se pudo comprobar daemon: %v",
+	KeyDoctorDaemonRunning: "Antigravity está ejecutándose (%s) — ciérralo antes de hacer pull",
+	KeyDoctorDaemonClosed:  "Antigravity cerrado (listo para push o pull)",
+	KeyDoctorSumDBErr:      "conversation_summaries.db: %v",
+	KeyDoctorSumDBReadErr:  "leer conversation_summaries.db: %v",
+	KeyDoctorSumDBOK:       "conversation_summaries.db íntegra (%d conversaciones)",
+	KeyDoctorURIsUnmapped:  "%d URI(s) sin raíz en config.yaml (ej: %s)",
+	KeyDoctorURIsOK:        "todas las URIs de workspace coinciden con 'roots'",
+	KeyDoctorSumDBMissing:  "conversation_summaries.db aún no existe en %s",
+	KeyDoctorConvDBCorrupt: "DB corrupta %s: %v",
+	KeyDoctorConvDBOK:      "conversaciones SQLite verificadas: %d/%d íntegras",
+	KeyDoctorCustOK:        "personalizaciones globales: reglas=%v | skills=%d (%s) | plugins=%d | mcp_config=%s",
+	KeyDoctorRemoteErr:     "remoto Git no accesible (%s): %v",
+	KeyDoctorRemoteOK:      "conexión remota GitHub verificada (%s)",
+	KeyDoctorNoOrigin:      "repo local sin remoto 'origin': %s",
+	KeyDoctorRepoNotCloned: "repo_path aún no clonado: %s (se clonará en el primer push/pull)",
+
+	// internal/safety
+	KeyDaemonActivePID:  "proceso activo con PID %d (%s)",
+	KeyDaemonActivePort: "puerto local %d activo (%s)",
+
+	// internal/syncer
+	KeySyncVerifyProcessErr:    "verificar procesos de Antigravity: %w",
+	KeySyncAntigravityRunning:  "Antigravity está en ejecución (%s). Ciérralo por completo antes de ejecutar pull para evitar corrupción en SQLite",
+	KeySyncCreateBackupErr:     "crear backup pre-sync: %w",
+	KeySyncUUIDNotFound:        "no se encontró ninguna conversación que coincida con %q",
+	KeySyncUUIDAmbiguous:       "el prefijo %q coincide con %d conversaciones (%s); especifica más caracteres",
+	KeySyncBrainOversized:      "[aviso] archivo omitido por tamaño (%.1f MB > límite): %s",
+	KeySyncReasonNew:           "nueva conversación",
+	KeySyncReasonForced:        "forzado (--force-overwrite)",
+	KeySyncReasonLocalDBNoSum:  "existe .db local sin summary (usa --force-overwrite para reemplazar)",
+	KeySyncReasonRemoteNewer:   "remota más reciente",
+	KeySyncReasonLocalNewer:    "local más reciente",
+	KeySyncReasonSameDateSteps: "misma fecha, remota tiene más pasos (%d > %d)",
+	KeySyncReasonUnchanged:     "sin cambios",
+	KeySyncReasonRemoteSteps:   "remota tiene más pasos",
+	KeySyncReasonKeepLocal:     "conservando versión local",
+
+	// internal/customizations
+	KeyCustSkippedOversized:  "[aviso] personalización omitida por tamaño (%.1f MB > límite): %s",
+	KeyCustReasonNewFile:     "nuevo archivo",
+	KeyCustReasonReadErr:     "error leyendo local: %v",
+	KeyCustReasonUnchanged:   "sin cambios",
+	KeyCustReasonForced:      "forzado (--force-overwrite)",
+	KeyCustReasonRemoteNewer: "remoto más reciente",
+	KeyCustReasonLocalNewer:  "local más reciente",
+}

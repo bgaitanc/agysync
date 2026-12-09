@@ -57,6 +57,9 @@ func TestExportAllEventTypesLargeLineAndRenameCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	s1 := string(body1)
+	if !strings.Contains(s1, "- **Project:**") || !strings.Contains(s1, "## User") || !strings.Contains(s1, "## Assistant") || !strings.Contains(s1, "<summary>Tools (1)</summary>") {
+		t.Fatalf("missing expected English markdown headers")
+	}
 	if !strings.Contains(s1, "He revisado el archivo.") || !strings.Contains(s1, "read_file") || !strings.Contains(s1, "Plan aprobado") {
 		t.Fatalf("missing expected markdown sections")
 	}
@@ -95,7 +98,7 @@ func TestExportAllEventTypesLargeLineAndRenameCleanup(t *testing.T) {
 		t.Fatalf("expected old renamed markdown %q to be deleted", out1)
 	}
 	body2, _ := os.ReadFile(out2)
-	if !strings.Contains(string(body2), "step-by-step thought") {
+	if !strings.Contains(string(body2), "<summary>Thinking</summary>") || !strings.Contains(string(body2), "step-by-step thought") {
 		t.Fatalf("expected thinking when IncludeThinking=true")
 	}
 }

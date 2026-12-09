@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,11 +9,23 @@ import (
 
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/gitrepo"
+	"github.com/bgaitanc/agysync/internal/i18n"
 	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/protofix"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
 )
+
+// ErrAntigravityRunning is returned when pull is aborted because Antigravity is running.
+var ErrAntigravityRunning = errors.New("antigravity is running")
+
+// AntigravityRunningError wraps ErrAntigravityRunning with a localized user-facing message.
+type AntigravityRunningError struct {
+	Message string
+}
+
+func (e *AntigravityRunningError) Error() string { return e.Message }
+func (e *AntigravityRunningError) Unwrap() error { return ErrAntigravityRunning }
 
 // PullOptions configures an additive import from the data repository into local Antigravity dirs.
 type PullOptions struct {
@@ -75,10 +88,12 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	if !opts.DryRun && e.RunningChecker != nil {
 		info, err := e.RunningChecker(e.Cfg.AntigravityDir)
 		if err != nil {
-			return nil, fmt.Errorf("verificar procesos de Antigravity: %w", err)
+			return nil, fmt.Errorf(e.tr().T(i18n.KeySyncVerifyProcessErr), err)
 		}
 		if info != nil {
-			return nil, fmt.Errorf("Antigravity está en ejecución (%s). Ciérralo por completo antes de ejecutar pull para evitar corrupción en SQLite", info.Reason)
+			return nil, &AntigravityRunningError{
+				Message: e.tr().T(i18n.KeySyncAntigravityRunning, info.FormatReason(e.tr())),
+			}
 		}
 	}
 
@@ -95,7 +110,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	targetIDs, err := resolveUUIDFilter(opts.OnlyUUID, allRemoteIDs)
+	targetIDs, err := resolveUUIDFilter(opts.OnlyUUID, allRemoteIDs, e.tr())
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +137,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		localSum, hasLocalSummary := localSummaries[cid]
 		localDBExists := fileExists(filepath.Join(e.Cfg.AntigravityDir, "conversations", cid+".db"))
 
-		action, reason := classifyPullAction(rc.summary, localSum, hasLocalSummary, localDBExists, opts.ForceOverwrite)
+		action, reason := classifyPullAction(rc.summary, localSum, hasLocalSummary, localDBExists, opts.ForceOverwrite, e.tr())
 		rc.action = action
 		rc.reason = reason
 
@@ -179,7 +194,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 			e.Cfg.Sync.KeepPreSyncBackups,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("crear backup pre-sync: %w", err)
+			return nil, fmt.Errorf(e.tr().T(i18n.KeySyncCreateBackupErr), err)
 		}
 		backupPath = bp
 		report.BackupPath = bp
@@ -369,15 +384,18 @@ func (e *Engine) scanRepoConversations() (map[string]*remoteConversation, []stri
 	return out, ids, nil
 }
 
-func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, localDBExists, force bool) (PullActionKind, string) {
+func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, localDBExists, force bool, tr *i18n.Translator) (PullActionKind, string) {
+	if tr == nil {
+		tr = i18n.Default()
+	}
 	if !hasLocalSummary && !localDBExists {
-		return PullImportNew, "nueva conversación"
+		return PullImportNew, tr.T(i18n.KeySyncReasonNew)
 	}
 	if force {
-		return PullUpdate, "forzado (--force-overwrite)"
+		return PullUpdate, tr.T(i18n.KeySyncReasonForced)
 	}
 	if !hasLocalSummary && localDBExists {
-		return PullSkipLocalNewer, "existe .db local sin summary (usa --force-overwrite para reemplazar)"
+		return PullSkipLocalNewer, tr.T(i18n.KeySyncReasonLocalDBNoSum)
 	}
 
 	remT, remErr := store.ParseTimestamp(remote.LastModifiedTime)
@@ -385,24 +403,24 @@ func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, loc
 
 	if remErr == nil && locErr == nil {
 		if remT.After(locT) {
-			return PullUpdate, "remota más reciente"
+			return PullUpdate, tr.T(i18n.KeySyncReasonRemoteNewer)
 		}
 		if locT.After(remT) {
-			return PullSkipLocalNewer, "local más reciente"
+			return PullSkipLocalNewer, tr.T(i18n.KeySyncReasonLocalNewer)
 		}
 		if remote.StepCount > local.StepCount {
-			return PullUpdate, fmt.Sprintf("misma fecha, remota tiene más pasos (%d > %d)", remote.StepCount, local.StepCount)
+			return PullUpdate, tr.T(i18n.KeySyncReasonSameDateSteps, remote.StepCount, local.StepCount)
 		}
-		return PullSkipUnchanged, "sin cambios"
+		return PullSkipUnchanged, tr.T(i18n.KeySyncReasonUnchanged)
 	}
 
 	if remote.LastModifiedTime == local.LastModifiedTime && remote.StepCount == local.StepCount {
-		return PullSkipUnchanged, "sin cambios"
+		return PullSkipUnchanged, tr.T(i18n.KeySyncReasonUnchanged)
 	}
 	if remote.StepCount > local.StepCount {
-		return PullUpdate, "remota tiene más pasos"
+		return PullUpdate, tr.T(i18n.KeySyncReasonRemoteSteps)
 	}
-	return PullSkipLocalNewer, "conservando versión local"
+	return PullSkipLocalNewer, tr.T(i18n.KeySyncReasonKeepLocal)
 }
 
 func (e *Engine) makeLocalSummary(remote *store.SummaryRecord, idRemap map[string]string, transform protofix.TransformFunc) *store.SummaryRecord {

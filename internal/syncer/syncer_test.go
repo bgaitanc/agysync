@@ -3,6 +3,7 @@ package syncer
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -288,8 +289,8 @@ func TestE2EGentooWindowsSyncProtocol(t *testing.T) {
 	windows.engine.RunningChecker = func(string) (*safety.RunningProcessInfo, error) {
 		return &safety.RunningProcessInfo{PID: 1234, Reason: "daemon PID 1234 activo"}, nil
 	}
-	if _, err := windows.engine.Pull(PullOptions{SkipGit: true}); err == nil || !strings.Contains(err.Error(), "Antigravity está en ejecución") {
-		t.Fatalf("expected running blocker error, got: %v", err)
+	if _, err := windows.engine.Pull(PullOptions{SkipGit: true}); !errors.Is(err, ErrAntigravityRunning) {
+		t.Fatalf("expected ErrAntigravityRunning, got: %v", err)
 	}
 	windows.engine.RunningChecker = func(string) (*safety.RunningProcessInfo, error) { return nil, nil }
 
