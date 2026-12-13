@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/bgaitanc/agysync/internal/customizations"
+	"github.com/bgaitanc/agysync/internal/i18n"
 	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
@@ -51,10 +52,12 @@ func (e *Engine) Status() (*StatusReport, error) {
 		}
 	}
 
+	e.reportProgress(i18n.KeyProgressScanLocal)
 	localMap, localIDs, err := e.scanLocalConversations()
 	if err != nil {
 		return nil, err
 	}
+	e.reportProgress(i18n.KeyProgressScanRepo)
 	remoteMap, remoteIDs, err := e.scanRepoConversations()
 	if err != nil {
 		return nil, err
@@ -173,6 +176,7 @@ func (e *Engine) Status() (*StatusReport, error) {
 
 	sort.Slice(rep.OnlyLocal, func(i, j int) bool { return rep.OnlyLocal[i].ID < rep.OnlyLocal[j].ID })
 	sort.Slice(rep.OnlyRepo, func(i, j int) bool { return rep.OnlyRepo[i].ID < rep.OnlyRepo[j].ID })
+	e.reportProgress(i18n.KeyProgressStatusCustomizations)
 	if custStatus, err := customizations.Status(e.customizationOptions(false, false, false, tombs)); err == nil {
 		rep.Customizations = custStatus
 		rep.PendingPruneSkills = custStatus.PendingPruneSkills

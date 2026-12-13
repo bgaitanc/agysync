@@ -853,3 +853,114 @@ func TestE2ERenameAndTombstonePruneWithRestore(t *testing.T) {
 		t.Fatalf("expected tombstone for resurrected cDrop to be cleared")
 	}
 }
+
+func TestEngineOnProgress(t *testing.T) {
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v (%s)", err, string(out))
+	}
+
+	src := setupSimulatedMachine(t, filepath.Join(tmp, "src"), "linux-box", "linux", bare, map[string]string{
+		"home": "/home/testuser",
+	})
+	dst := setupSimulatedMachine(t, filepath.Join(tmp, "dst"), "mac-box", "darwin", bare, map[string]string{
+		"home": "/Users/testuser",
+	})
+
+	if err := os.MkdirAll(src.repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "-b", "main", src.repoDir).CombinedOutput(); err != nil {
+		if out2, err2 := exec.Command("git", "init", src.repoDir).CombinedOutput(); err2 != nil {
+			t.Fatalf("git init: %v / %v (%s / %s)", err, err2, string(out), string(out2))
+		}
+	}
+	configureRepoIdentity(t, src.repoDir)
+	if out, err := exec.Command("git", "-C", src.repoDir, "remote", "add", "origin", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v (%s)", err, string(out))
+	}
+
+	seedConversation(t, src, "11111111-1111-1111-1111-111111111111", "Conv One", "proj-1", "Alpha", "file:///home/testuser/alpha", "2026-12-13 10:00:00.000000000+00:00", "alpha")
+	seedConversation(t, src, "22222222-2222-2222-2222-222222222222", "Conv Two", "proj-1", "Alpha", "file:///home/testuser/alpha", "2026-12-13 10:05:00.000000000+00:00", "beta")
+
+	var pushEvents []ProgressEvent
+	src.engine.OnProgress = func(ev ProgressEvent) {
+		pushEvents = append(pushEvents, ev)
+	}
+	if _, err := src.engine.Push(PushOptions{}); err != nil {
+		t.Fatalf("Push failed: %v", err)
+	}
+	if len(pushEvents) == 0 {
+		t.Fatalf("expected Push progress events")
+	}
+	var pushSteps []int
+	for _, ev := range pushEvents {
+		if strings.TrimSpace(ev.Message) == "" {
+			t.Fatalf("empty Push progress message: %+v", ev)
+		}
+		if ev.Total > 0 {
+			if ev.Total != 2 || ev.Current < 1 || ev.Current > 2 {
+				t.Fatalf("unexpected Push step counter: %+v", ev)
+			}
+			pushSteps = append(pushSteps, ev.Current)
+		}
+	}
+	if len(pushSteps) != 2 || pushSteps[0] != 1 || pushSteps[1] != 2 {
+		t.Fatalf("expected Push step counters [1 2], got %v", pushSteps)
+	}
+	if pushEvents[len(pushEvents)-1].Message == "" {
+		t.Fatalf("expected final Push progress message")
+	}
+
+	var statusEvents []ProgressEvent
+	src.engine.OnProgress = func(ev ProgressEvent) {
+		statusEvents = append(statusEvents, ev)
+	}
+	if _, err := src.engine.Status(); err != nil {
+		t.Fatalf("Status failed: %v", err)
+	}
+	if len(statusEvents) < 3 {
+		t.Fatalf("expected at least 3 Status progress events, got %d", len(statusEvents))
+	}
+
+	var mdEvents []ProgressEvent
+	src.engine.OnProgress = func(ev ProgressEvent) {
+		mdEvents = append(mdEvents, ev)
+	}
+	if _, err := src.engine.ExportMarkdownOnly(filepath.Join(tmp, "md-out"), "", false); err != nil {
+		t.Fatalf("ExportMarkdownOnly failed: %v", err)
+	}
+	var mdSteps []int
+	for _, ev := range mdEvents {
+		if ev.Total > 0 {
+			mdSteps = append(mdSteps, ev.Current)
+		}
+	}
+	if len(mdSteps) != 2 || mdSteps[0] != 1 || mdSteps[1] != 2 {
+		t.Fatalf("expected ExportMarkdownOnly step counters [1 2], got %v", mdSteps)
+	}
+
+	var pullEvents []ProgressEvent
+	dst.engine.OnProgress = func(ev ProgressEvent) {
+		pullEvents = append(pullEvents, ev)
+	}
+	if _, err := dst.engine.Pull(PullOptions{}); err != nil {
+		t.Fatalf("Pull failed: %v", err)
+	}
+	var pullSteps []int
+	for _, ev := range pullEvents {
+		if strings.TrimSpace(ev.Message) == "" {
+			t.Fatalf("empty Pull progress message: %+v", ev)
+		}
+		if ev.Total > 0 {
+			if ev.Total != 2 || ev.Current < 1 || ev.Current > 2 {
+				t.Fatalf("unexpected Pull step counter: %+v", ev)
+			}
+			pullSteps = append(pullSteps, ev.Current)
+		}
+	}
+	if len(pullSteps) != 2 || pullSteps[0] != 1 || pullSteps[1] != 2 {
+		t.Fatalf("expected Pull step counters [1 2], got %v", pullSteps)
+	}
+}

@@ -19,6 +19,13 @@ import (
 	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
+// ProgressEvent describes the current phase and optional item progress of a sync operation.
+type ProgressEvent struct {
+	Message string
+	Current int
+	Total   int
+}
+
 // Engine coordinates backup, path translation, Git operations, and safe SQLite merging.
 type Engine struct {
 	Cfg            *config.Config
@@ -27,6 +34,7 @@ type Engine struct {
 	Translator     *i18n.Translator
 	Out            io.Writer
 	Err            io.Writer
+	OnProgress     func(ProgressEvent)
 }
 
 // NewEngine creates an Engine with defaults derived from cfg.
@@ -92,6 +100,21 @@ func (e *Engine) errf(format string, args ...any) {
 	if e.Err != nil {
 		fmt.Fprintf(e.Err, format, args...)
 	}
+}
+
+func (e *Engine) reportProgress(key i18n.Key, args ...any) {
+	e.reportProgressStep(0, 0, key, args...)
+}
+
+func (e *Engine) reportProgressStep(current, total int, key i18n.Key, args ...any) {
+	if e == nil || e.OnProgress == nil {
+		return
+	}
+	e.OnProgress(ProgressEvent{
+		Message: e.tr().T(key, args...),
+		Current: current,
+		Total:   total,
+	})
 }
 
 func resolveUUIDFilter(filter string, allIDs []string, tr *i18n.Translator) ([]string, error) {

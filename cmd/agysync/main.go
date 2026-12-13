@@ -506,7 +506,12 @@ func cmdInit(opts globalOpts, args []string, in io.Reader, out, errOut io.Writer
 		reader := bufio.NewReader(in)
 		ans := promptLine(reader, out, tr.T(i18n.KeyInitPromptCloneRepo), "y", outStyle)
 		if isAffirmative(ans) {
-			if err := gitrepo.EnsureRepo(cfg.RepoPath, cfg.RemoteURL, cfg.Branch); err != nil {
+			sp := newCLISpinner(errOut, errStyle)
+			defer sp.Stop()
+			sp.Start(tr.T(i18n.KeyProgressGitPrepare))
+			err := gitrepo.EnsureRepo(cfg.RepoPath, cfg.RemoteURL, cfg.Branch)
+			sp.Stop()
+			if err != nil {
 				fmt.Fprintln(errOut, errStyle.WarnLine(tr.T(i18n.KeyInitWarnPrepareRepo, err)))
 				return 1
 			}
@@ -804,9 +809,13 @@ func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	eng := syncer.NewEngine(cfg)
 	eng.Translator = tr
 	eng.Out = out
-	eng.Err = errStyle.WrapWarnWriter(errOut)
+	sp := newCLISpinner(errOut, errStyle)
+	defer sp.Stop()
+	attachSpinner(eng, sp, errOut, errStyle)
+	sp.Start(tr.T(i18n.KeyProgressStatusStarting))
 
 	rep, err := eng.Status()
+	sp.Stop()
 	if err != nil {
 		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
@@ -878,7 +887,10 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 	eng := syncer.NewEngine(cfg)
 	eng.Translator = tr
 	eng.Out = out
-	eng.Err = errStyle.WrapWarnWriter(errOut)
+	sp := newCLISpinner(errOut, errStyle)
+	defer sp.Stop()
+	attachSpinner(eng, sp, errOut, errStyle)
+	sp.Start(tr.T(i18n.KeyProgressPushStarting))
 
 	rep, err := eng.Push(syncer.PushOptions{
 		OnlyUUID:        *only,
@@ -889,6 +901,7 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 		Prune:           *prune,
 		CommitMessage:   *msg,
 	})
+	sp.Stop()
 	if err != nil {
 		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyPushErr, err)))
 		if errors.Is(err, gitrepo.ErrGitCommitFailed) {
@@ -966,7 +979,10 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 	eng := syncer.NewEngine(cfg)
 	eng.Translator = tr
 	eng.Out = out
-	eng.Err = errStyle.WrapWarnWriter(errOut)
+	sp := newCLISpinner(errOut, errStyle)
+	defer sp.Stop()
+	attachSpinner(eng, sp, errOut, errStyle)
+	sp.Start(tr.T(i18n.KeyProgressPullStarting))
 
 	rep, err := eng.Pull(syncer.PullOptions{
 		OnlyUUID:        *only,
@@ -976,6 +992,7 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 		RefreshHubCache: *refreshHubCache,
 		Prune:           *prune,
 	})
+	sp.Stop()
 	if err != nil {
 		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyPullErr, err)))
 		return 1
@@ -1120,9 +1137,13 @@ func cmdExportMD(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n
 	eng := syncer.NewEngine(cfg)
 	eng.Translator = tr
 	eng.Out = out
-	eng.Err = errStyle.WrapWarnWriter(errOut)
+	sp := newCLISpinner(errOut, errStyle)
+	defer sp.Stop()
+	attachSpinner(eng, sp, errOut, errStyle)
+	sp.Start(tr.T(i18n.KeyProgressExportStarting))
 
 	paths, err := eng.ExportMarkdownOnly(*outDir, *only, *includeThinking)
+	sp.Stop()
 	if err != nil {
 		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyExportErr, err)))
 		return 1
@@ -1187,8 +1208,13 @@ func cmdRestoreBackup(opts globalOpts, args []string, out, errOut io.Writer, tr 
 		backupPath = filepath.Join(cfg.BackupDir, target)
 	}
 
-	if err := safety.RestoreBackup(backupPath, !*keepCreated); err != nil {
-		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyBackupErrRestore, backupPath, err)))
+	sp := newCLISpinner(errOut, errStyle)
+	defer sp.Stop()
+	sp.Start(tr.T(i18n.KeyProgressRestoringBackup))
+	restoreErr := safety.RestoreBackup(backupPath, !*keepCreated)
+	sp.Stop()
+	if restoreErr != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyBackupErrRestore, backupPath, restoreErr)))
 		return 1
 	}
 	fmt.Fprintln(out, outStyle.BoldGreen(tr.T(i18n.KeyBackupRestored, outStyle.Path(backupPath))))
@@ -1250,14 +1276,21 @@ func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 		okf(i18n.KeyDoctorDaemonClosed)
 	}
 
+	sp := newCLISpinner(errOut, errStyle)
+	defer sp.Stop()
+
 	sumDB := filepath.Join(cfg.AntigravityDir, "conversation_summaries.db")
 	if _, err := os.Stat(sumDB); err == nil {
-		if err := store.CheckIntegrity(sumDB); err != nil {
-			errf(i18n.KeyDoctorSumDBErr, err)
+		sp.Start(tr.T(i18n.KeyProgressCheckingSummaries))
+		integrityErr := store.CheckIntegrity(sumDB)
+		if integrityErr != nil {
+			sp.Stop()
+			errf(i18n.KeyDoctorSumDBErr, integrityErr)
 		} else {
-			sums, err := store.ReadAllSummaries(sumDB)
-			if err != nil {
-				errf(i18n.KeyDoctorSumDBReadErr, err)
+			sums, readErr := store.ReadAllSummaries(sumDB)
+			sp.Stop()
+			if readErr != nil {
+				errf(i18n.KeyDoctorSumDBReadErr, readErr)
 			} else {
 				okf(i18n.KeyDoctorSumDBOK, len(sums))
 				mapper := pathmap.New(cfg.Roots, "")
@@ -1280,24 +1313,35 @@ func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	// Check individual conversation DB integrity (read-only PRAGMA integrity_check).
 	convsDir := filepath.Join(cfg.AntigravityDir, "conversations")
 	if entries, err := os.ReadDir(convsDir); err == nil {
-		var totalDB, badDB int
+		var dbFiles []string
 		for _, ent := range entries {
-			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".db") {
-				continue
-			}
-			totalDB++
-			if err := store.CheckIntegrity(filepath.Join(convsDir, ent.Name())); err != nil {
-				badDB++
-				errf(i18n.KeyDoctorConvDBCorrupt, ent.Name(), err)
+			if !ent.IsDir() && strings.HasSuffix(ent.Name(), ".db") {
+				dbFiles = append(dbFiles, ent.Name())
 			}
 		}
+		totalDB := len(dbFiles)
+		badDB := 0
+		if totalDB > 0 {
+			sp.Start(tr.T(i18n.KeyProgressCheckingConvDBs))
+		}
+		for i, name := range dbFiles {
+			sp.UpdateProgress(tr.T(i18n.KeyProgressCheckingConvDBs), i+1, totalDB)
+			if err := store.CheckIntegrity(filepath.Join(convsDir, name)); err != nil {
+				badDB++
+				sp.RunPaused(func() {
+					errf(i18n.KeyDoctorConvDBCorrupt, name, err)
+				})
+			}
+		}
+		sp.Stop()
 		if badDB == 0 {
 			okf(i18n.KeyDoctorConvDBOK, totalDB, totalDB)
 		}
 	}
 
 	// Check global customizations (rules, skills, plugins inventory, mcp_config opt-in).
-	if custSt, err := customizations.Status(customizations.Options{
+	sp.Start(tr.T(i18n.KeyProgressStatusCustomizations))
+	custSt, custErr := customizations.Status(customizations.Options{
 		MachineName:            cfg.MachineName,
 		GeminiDir:              cfg.GeminiDir,
 		ConfigDir:              cfg.ConfigDir,
@@ -1308,7 +1352,9 @@ func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 		IncludeMCPConfig:       cfg.Sync.MCPConfigEnabled(),
 		MaxFileSizeBytes:       int64(cfg.Sync.MaxFileSizeMB) * 1024 * 1024,
 		Translator:             tr,
-	}); err == nil {
+	})
+	sp.Stop()
+	if custErr == nil {
 		mcpMode := tr.T(i18n.KeyStatusDisabled)
 		if cfg.Sync.MCPConfigEnabled() {
 			mcpMode = tr.T(i18n.KeyStatusEnabled)
@@ -1320,8 +1366,11 @@ func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	// Check repo remote connectivity if initialized.
 	if _, err := os.Stat(filepath.Join(cfg.RepoPath, ".git")); err == nil {
 		if gitrepo.HasRemote(cfg.RepoPath, "origin") {
-			if err := gitrepo.CheckRemoteAccess(cfg.RepoPath); err != nil {
-				warnf(i18n.KeyDoctorRemoteErr, cfg.RemoteURL, err)
+			sp.Start(tr.T(i18n.KeyProgressCheckingRemote))
+			remoteErr := gitrepo.CheckRemoteAccess(cfg.RepoPath)
+			sp.Stop()
+			if remoteErr != nil {
+				warnf(i18n.KeyDoctorRemoteErr, cfg.RemoteURL, remoteErr)
 			} else {
 				okf(i18n.KeyDoctorRemoteOK, cfg.RepoPath)
 			}
@@ -1349,6 +1398,21 @@ func cmdMan(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tran
 	}
 	fmt.Fprint(out, manpages.ForLocale(string(tr.Locale())))
 	return 0
+}
+
+func newCLISpinner(errOut io.Writer, errStyle *ui.Style) *ui.Spinner {
+	return ui.NewSpinner(ui.SpinnerOptions{
+		Writer:  errOut,
+		Style:   errStyle,
+		Enabled: ui.ShouldSpin(errOut),
+	})
+}
+
+func attachSpinner(eng *syncer.Engine, sp *ui.Spinner, errOut io.Writer, errStyle *ui.Style) {
+	eng.Err = errStyle.WrapWarnWriter(sp.WrapWriter(errOut))
+	eng.OnProgress = func(ev syncer.ProgressEvent) {
+		sp.UpdateProgress(ev.Message, ev.Current, ev.Total)
+	}
 }
 
 func promptLine(r *bufio.Reader, out io.Writer, label, fallback string, st *ui.Style) string {

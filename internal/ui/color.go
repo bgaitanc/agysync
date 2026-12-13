@@ -71,6 +71,21 @@ func (e ErrUnsupportedMode) Error() string {
 	return "unsupported color mode: " + string(e)
 }
 
+// IsTerminal reports whether w writes to an interactive terminal.
+func IsTerminal(w io.Writer) bool {
+	return isTerminal(w)
+}
+
+// ShouldSpin reports whether animated progress output should be rendered on w.
+// Unlike ShouldColor, NO_COLOR and --color never do not disable spinning; only
+// non-interactive writers and TERM=dumb disable it.
+func ShouldSpin(w io.Writer) bool {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return false
+	}
+	return isTerminal(w)
+}
+
 // ShouldColor decides whether ANSI styling should be emitted to w for mode.
 func ShouldColor(mode Mode, w io.Writer) bool {
 	switch mode {

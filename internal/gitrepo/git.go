@@ -141,12 +141,8 @@ func PullRebase(repoPath, branch string) error {
 	return nil
 }
 
-// CommitAndPush stages all changes in repoPath, commits if there are staged changes,
-// and optionally pushes to origin/<branch>.
-func CommitAndPush(repoPath, branch, message string, doPush bool) (bool, error) {
-	if strings.TrimSpace(branch) == "" {
-		branch = "main"
-	}
+// StageAndCommit stages all changes in repoPath and creates a commit when there are changes.
+func StageAndCommit(repoPath, _, message string) (bool, error) {
 	if _, err := runGit(repoPath, "add", "-A"); err != nil {
 		return false, fmt.Errorf("git add: %w", err)
 	}
@@ -154,19 +150,42 @@ func CommitAndPush(repoPath, branch, message string, doPush bool) (bool, error) 
 	if err != nil {
 		return false, fmt.Errorf("git status: %w", err)
 	}
-	committed := false
-	if strings.TrimSpace(st) != "" {
-		if strings.TrimSpace(message) == "" {
-			message = "agysync: sync conversations"
-		}
-		if _, err := runGit(repoPath, "commit", "-m", message); err != nil {
-			return false, fmt.Errorf("%w (check git config user.name and user.email): %w", ErrGitCommitFailed, err)
-		}
-		committed = true
+	if strings.TrimSpace(st) == "" {
+		return false, nil
 	}
-	if doPush && HasRemote(repoPath, "origin") {
-		if _, err := runGit(repoPath, "push", "-u", "origin", branch); err != nil {
-			return committed, fmt.Errorf("git push origin %s: %w", branch, err)
+	if strings.TrimSpace(message) == "" {
+		message = "agysync: sync conversations"
+	}
+	if _, err := runGit(repoPath, "commit", "-m", message); err != nil {
+		return false, fmt.Errorf("%w (check git config user.name and user.email): %w", ErrGitCommitFailed, err)
+	}
+	return true, nil
+}
+
+// PushBranch pushes branch to the origin remote when configured.
+func PushBranch(repoPath, branch string) error {
+	if strings.TrimSpace(branch) == "" {
+		branch = "main"
+	}
+	if !HasRemote(repoPath, "origin") {
+		return nil
+	}
+	if _, err := runGit(repoPath, "push", "-u", "origin", branch); err != nil {
+		return fmt.Errorf("git push origin %s: %w", branch, err)
+	}
+	return nil
+}
+
+// CommitAndPush stages all changes in repoPath, commits if there are staged changes,
+// and optionally pushes to origin/<branch>.
+func CommitAndPush(repoPath, branch, message string, doPush bool) (bool, error) {
+	committed, err := StageAndCommit(repoPath, branch, message)
+	if err != nil {
+		return false, err
+	}
+	if doPush {
+		if err := PushBranch(repoPath, branch); err != nil {
+			return committed, err
 		}
 	}
 	return committed, nil

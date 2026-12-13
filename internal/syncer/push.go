@@ -66,6 +66,7 @@ type repoManifest struct {
 // ExportMarkdownOnly generates readable Markdown files from local conversations without touching
 // the sync repo or Git.
 func (e *Engine) ExportMarkdownOnly(outDir, onlyUUID string, includeThinking bool) ([]string, error) {
+	e.reportProgress(i18n.KeyProgressScanLocal)
 	localSummaries, allIDs, err := e.scanLocalConversations()
 	if err != nil {
 		return nil, err
@@ -77,7 +78,8 @@ func (e *Engine) ExportMarkdownOnly(outDir, onlyUUID string, includeThinking boo
 	projNames := projects.LocalProjectNames(filepath.Join(e.Cfg.ConfigDir, "projects"))
 
 	var written []string
-	for _, cid := range targetIDs {
+	for i, cid := range targetIDs {
+		e.reportProgressStep(i+1, len(targetIDs), i18n.KeyProgressExportingMD)
 		sum := localSummaries[cid]
 		annTitle := extractAnnotationTitle(filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt"))
 		outPath, err := markdown.ExportConversation(markdown.ExportOptions{
@@ -106,9 +108,11 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	report := &PushReport{}
 
 	if !opts.Pretend && !opts.SkipGit {
+		e.reportProgress(i18n.KeyProgressGitPrepare)
 		if err := gitrepo.EnsureRepo(e.Cfg.RepoPath, e.Cfg.RemoteURL, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
+		e.reportProgress(i18n.KeyProgressGitPull)
 		if err := gitrepo.PullRebase(e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
@@ -123,6 +127,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		workTombs = tombs.Clone()
 	}
 
+	e.reportProgress(i18n.KeyProgressScanLocal)
 	localSummaries, allIDs, err := e.scanLocalConversations()
 	if err != nil {
 		return nil, err
@@ -143,7 +148,8 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	}
 	toPortableTransform := protofix.MakeTransform(e.Mapper, false, nil)
 
-	for _, cid := range targetIDs {
+	for i, cid := range targetIDs {
+		e.reportProgressStep(i+1, len(targetIDs), i18n.KeyProgressPushExporting)
 		localSum := localSummaries[cid]
 
 		// Zombie protection: do not resurrect a tombstoned conversation unless modified newer or Force.
@@ -250,6 +256,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	}
 
 	if opts.Prune && strings.TrimSpace(opts.OnlyUUID) == "" {
+		e.reportProgress(i18n.KeyProgressPushPruning)
 		repoMap, repoIDs, err := e.scanRepoConversations()
 		if err != nil {
 			return nil, err
@@ -288,6 +295,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	}
 
 	if strings.TrimSpace(opts.OnlyUUID) == "" {
+		e.reportProgress(i18n.KeyProgressPushCustomizations)
 		custRes, err := customizations.Push(e.customizationOptions(false, opts.Prune, opts.Force, workTombs), opts.Pretend, e.Err)
 		if err != nil {
 			return nil, fmt.Errorf("export customizations: %w", err)
@@ -295,6 +303,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		report.Customizations = custRes
 	}
 
+	e.reportProgress(i18n.KeyProgressPushProjects)
 	projRes, err := projects.ExportProjectsWithOptions(
 		filepath.Join(e.Cfg.ConfigDir, "projects"),
 		filepath.Join(e.Cfg.RepoPath, "projects"),
@@ -344,12 +353,19 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 					msg = fmt.Sprintf("agysync: push %d conv(s) from %s", len(report.Exported), e.Cfg.MachineName)
 				}
 			}
-			committed, err := gitrepo.CommitAndPush(e.Cfg.RepoPath, e.Cfg.Branch, msg, !opts.NoGitPush)
+			e.reportProgress(i18n.KeyProgressGitCommit)
+			committed, err := gitrepo.StageAndCommit(e.Cfg.RepoPath, e.Cfg.Branch, msg)
 			if err != nil {
 				return nil, err
 			}
 			report.Committed = committed
-			report.Pushed = !opts.NoGitPush && gitrepo.HasRemote(e.Cfg.RepoPath, "origin")
+			if !opts.NoGitPush && gitrepo.HasRemote(e.Cfg.RepoPath, "origin") {
+				e.reportProgress(i18n.KeyProgressGitPush)
+				if err := gitrepo.PushBranch(e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
+					return nil, err
+				}
+				report.Pushed = true
+			}
 		}
 	}
 

@@ -220,7 +220,36 @@ const (
 	KeyCustReasonPruned      Key = "cust.reason.pruned"
 
 	// internal/projects
-	KeyProjReasonLocalNewer  Key = "proj.reason.local_newer"
+	KeyProjReasonLocalNewer Key = "proj.reason.local_newer"
+
+	// progress spinner phases
+	KeyProgressGitPrepare           Key = "progress.git_prepare"
+	KeyProgressGitPull              Key = "progress.git_pull"
+	KeyProgressGitCommit            Key = "progress.git_commit"
+	KeyProgressGitPush              Key = "progress.git_push"
+	KeyProgressScanLocal            Key = "progress.scan_local"
+	KeyProgressScanRepo             Key = "progress.scan_repo"
+	KeyProgressPushStarting         Key = "progress.push_starting"
+	KeyProgressPushExporting        Key = "progress.push_exporting"
+	KeyProgressPushPruning          Key = "progress.push_pruning"
+	KeyProgressPushCustomizations   Key = "progress.push_customizations"
+	KeyProgressPushProjects         Key = "progress.push_projects"
+	KeyProgressPullStarting         Key = "progress.pull_starting"
+	KeyProgressPullPlanning         Key = "progress.pull_planning"
+	KeyProgressCreatingBackup       Key = "progress.creating_backup"
+	KeyProgressPullProjects         Key = "progress.pull_projects"
+	KeyProgressPullImporting        Key = "progress.pull_importing"
+	KeyProgressPullMergingDB        Key = "progress.pull_merging_db"
+	KeyProgressPullPruning          Key = "progress.pull_pruning"
+	KeyProgressPullCustomizations   Key = "progress.pull_customizations"
+	KeyProgressStatusStarting       Key = "progress.status_starting"
+	KeyProgressStatusCustomizations Key = "progress.status_customizations"
+	KeyProgressExportStarting       Key = "progress.export_starting"
+	KeyProgressExportingMD          Key = "progress.exporting_md"
+	KeyProgressRestoringBackup      Key = "progress.restoring_backup"
+	KeyProgressCheckingSummaries    Key = "progress.checking_summaries"
+	KeyProgressCheckingConvDBs      Key = "progress.checking_conv_dbs"
+	KeyProgressCheckingRemote       Key = "progress.checking_remote"
 )
 
 // Translator renders localized messages using a concrete Locale catalog.

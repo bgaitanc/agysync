@@ -107,9 +107,11 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	}
 
 	if !opts.SkipGit {
+		e.reportProgress(i18n.KeyProgressGitPrepare)
 		if err := gitrepo.EnsureRepo(e.Cfg.RepoPath, e.Cfg.RemoteURL, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
+		e.reportProgress(i18n.KeyProgressGitPull)
 		if err := gitrepo.PullRebase(e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
@@ -120,6 +122,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		return nil, err
 	}
 
+	e.reportProgress(i18n.KeyProgressScanRepo)
 	remoteMap, allRemoteIDs, err := e.scanRepoConversations()
 	if err != nil {
 		return nil, err
@@ -129,6 +132,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		return nil, err
 	}
 
+	e.reportProgress(i18n.KeyProgressPullPlanning)
 	repoProjectsDir := filepath.Join(e.Cfg.RepoPath, "projects")
 	localProjectsDir := filepath.Join(e.Cfg.ConfigDir, "projects")
 	projPlan, err := projects.MergeProjectsWithOptions(repoProjectsDir, localProjectsDir, e.Mapper, projects.MergeOptions{
@@ -263,6 +267,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	backupTargets = append(backupTargets, pruneUUIDs...)
 	var backupPath string
 	if !opts.NoBackup {
+		e.reportProgress(i18n.KeyProgressCreatingBackup)
 		bp, _, err := safety.CreatePreSyncBackup(
 			e.Cfg.BackupDir,
 			e.Cfg.AntigravityDir,
@@ -280,6 +285,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	var createdPaths []string
 
 	// 1. Apply project changes (new projects, renames, deduplicated IDRemap, and prunes).
+	e.reportProgress(i18n.KeyProgressPullProjects)
 	appliedProjPlan, err := projects.MergeProjectsWithOptions(repoProjectsDir, localProjectsDir, e.Mapper, projects.MergeOptions{
 		Pretend:        false,
 		ForceOverwrite: opts.ForceOverwrite,
@@ -308,7 +314,8 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	toLocalTransform := protofix.MakeTransform(e.Mapper, true, appliedProjPlan.IDRemap)
 	var mergeItems []store.MergeItem
 
-	for _, rc := range toApply {
+	for i, rc := range toApply {
+		e.reportProgressStep(i+1, len(toApply), i18n.KeyProgressPullImporting)
 		cid := rc.id
 
 		// 2a. Copy conversation.db to temp, rewrite trajectory_metadata_blob, verify, atomic rename.
@@ -389,6 +396,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	}
 
 	if len(mergeItems) > 0 {
+		e.reportProgress(i18n.KeyProgressPullMergingDB)
 		summariesExisted := fileExists(summariesDB)
 		if err := store.MergeSummaries(summariesDB, mergeItems); err != nil {
 			return nil, fmt.Errorf("merge conversation_summaries.db: %w", err)
@@ -400,6 +408,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 
 	// 2e. Remove pruned conversations (already captured in pre-sync backup).
 	if len(pruneUUIDs) > 0 {
+		e.reportProgress(i18n.KeyProgressPullPruning)
 		if err := store.DeleteSummaries(summariesDB, pruneUUIDs); err != nil {
 			return nil, fmt.Errorf("delete pruned summaries: %w", err)
 		}
@@ -422,6 +431,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	}
 
 	if custNeedsWrite {
+		e.reportProgress(i18n.KeyProgressPullCustomizations)
 		appliedCust, err := customizations.Pull(custOpts, false)
 		if err != nil {
 			return nil, fmt.Errorf("apply customizations pull: %w", err)
