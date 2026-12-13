@@ -37,6 +37,9 @@ func TestSaveLoadAndDefaults(t *testing.T) {
 	if loaded.Language != "auto" {
 		t.Fatalf("Language = %q, want auto", loaded.Language)
 	}
+	if loaded.Color != "auto" {
+		t.Fatalf("Color = %q, want auto", loaded.Color)
+	}
 	if loaded.Sync.MaxFileSizeMB != 40 {
 		t.Fatalf("MaxFileSizeMB = %d, want 40", loaded.Sync.MaxFileSizeMB)
 	}
@@ -187,6 +190,38 @@ func TestLanguageSaveLoadAndPeek(t *testing.T) {
 	}
 }
 
+func TestColorSaveLoadAndPeek(t *testing.T) {
+	tmp := t.TempDir()
+	alwaysPath := filepath.Join(tmp, "always.yaml")
+	neverPath := filepath.Join(tmp, "never.yaml")
+
+	if got := PeekColor(filepath.Join(tmp, "missing.yaml")); got != "" {
+		t.Fatalf("PeekColor missing = %q, want empty", got)
+	}
+
+	if err := Save(alwaysPath, &Config{MachineName: "box", Color: "always"}); err != nil {
+		t.Fatalf("Save always failed: %v", err)
+	}
+	if err := Save(neverPath, &Config{MachineName: "box", Color: "never"}); err != nil {
+		t.Fatalf("Save never failed: %v", err)
+	}
+
+	if got := PeekColor(alwaysPath); got != "always" {
+		t.Fatalf("PeekColor always = %q, want always", got)
+	}
+	if got := PeekColor(neverPath); got != "never" {
+		t.Fatalf("PeekColor never = %q, want never", got)
+	}
+
+	loaded, err := Load(alwaysPath)
+	if err != nil {
+		t.Fatalf("Load always failed: %v", err)
+	}
+	if loaded.Color != "always" {
+		t.Fatalf("loaded.Color = %q, want always", loaded.Color)
+	}
+}
+
 func TestKeyListGetSetUnset(t *testing.T) {
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.yaml")
@@ -208,14 +243,14 @@ func TestKeyListGetSetUnset(t *testing.T) {
 	}
 
 	entries := ListEntries(cfg)
-	if len(entries) != 19 { // 9 scalars + 2 roots + 8 sync
-		t.Fatalf("expected 19 entries, got %d: %+v", len(entries), entries)
+	if len(entries) != 20 { // 10 scalars + 2 roots + 8 sync
+		t.Fatalf("expected 20 entries, got %d: %+v", len(entries), entries)
 	}
 	if entries[0].Key != "machine_name" || entries[0].Value != "initial-box" {
 		t.Fatalf("unexpected first entry: %+v", entries[0])
 	}
-	if entries[9].Key != "roots.home" || entries[10].Key != "roots.work" {
-		t.Fatalf("expected sorted roots entries at [9..10], got %+v %+v", entries[9], entries[10])
+	if entries[10].Key != "roots.home" || entries[11].Key != "roots.work" {
+		t.Fatalf("expected sorted roots entries at [10..11], got %+v %+v", entries[10], entries[11])
 	}
 	if entries[len(entries)-1].Key != "sync.include_mcp_config" || entries[len(entries)-1].Value != "false" {
 		t.Fatalf("unexpected last entry: %+v", entries[len(entries)-1])
@@ -229,6 +264,7 @@ func TestKeyListGetSetUnset(t *testing.T) {
 	}{
 		{"machine_name", "  renamed-box  ", "renamed-box"},
 		{"language", "ES-mx", "es"},
+		{"color", "Y", "always"},
 		{"gemini_dir", filepath.Join(tmp, "alt-gemini"), filepath.Join(tmp, "alt-gemini")},
 		{"antigravity_dir", filepath.Join(tmp, "alt-agy"), filepath.Join(tmp, "alt-agy")},
 		{"config_dir", customCfgDir, customCfgDir},
@@ -292,6 +328,9 @@ func TestKeyListGetSetUnset(t *testing.T) {
 	if _, newVal, err := UnsetValue(reloaded, "language"); err != nil || newVal != "auto" {
 		t.Fatalf("UnsetValue(language) = (%q, %v), want auto", newVal, err)
 	}
+	if _, newVal, err := UnsetValue(reloaded, "color"); err != nil || newVal != "auto" {
+		t.Fatalf("UnsetValue(color) = (%q, %v), want auto", newVal, err)
+	}
 	if _, newVal, err := UnsetValue(reloaded, "sync.max_file_size_mb"); err != nil || newVal != "40" {
 		t.Fatalf("UnsetValue(sync.max_file_size_mb) = (%q, %v), want 40", newVal, err)
 	}
@@ -333,6 +372,7 @@ func TestKeyValidationErrors(t *testing.T) {
 		{"set", "remote_url", "  ", ErrInvalidValue},
 		{"set", "branch", "my branch", ErrInvalidValue},
 		{"set", "language", "fr", ErrInvalidValue},
+		{"set", "color", "purple", ErrInvalidValue},
 		{"set", "sync.include_mcp_config", "maybe", ErrInvalidValue},
 		{"set", "sync.max_file_size_mb", "0", ErrInvalidValue},
 		{"set", "sync.keep_pre_sync_backups", "-2", ErrInvalidValue},

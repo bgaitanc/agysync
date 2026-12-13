@@ -114,13 +114,14 @@ agysync man -l es | man -l -
 - **Windows:** `%APPDATA%\agysync\config.yaml`
 - **macOS:** `~/Library/Application Support/agysync/config.yaml`
 
-*(También puedes indicar otra ruta mediante la variable de entorno `AGYSYNC_CONFIG` o `-c, --config <ruta>`. Para cambiar el idioma del CLI solo en una ejecución sin modificar `config.yaml`, usa `-l, --lang <en|es|auto>` o `AGYSYNC_LANG`; para guardar un cambio permanente en `config.yaml`, usa `agysync config set language <en|es|auto>` o `agysync init`.)*
+*(También puedes indicar otra ruta mediante la variable de entorno `AGYSYNC_CONFIG` o `-c, --config <ruta>`. Para ajustar el idioma o el modo de color del CLI solo en una ejecución sin modificar `config.yaml`, usa `-l, --lang <en|es|auto>` / `AGYSYNC_LANG` o `--color <auto|always|never>` / `AGYSYNC_COLOR` (`NO_COLOR` también desactiva `auto`); para guardar cambios permanentes en `config.yaml`, usa `agysync config set language <en|es|auto>`, `agysync config set color <auto|always|never>` o `agysync init`.)*
 
 ### Ejemplo en Linux
 
 ```yaml
 machine_name: linux-workstation
 language: auto
+color: auto
 gemini_dir: /home/user/.gemini
 antigravity_dir: /home/user/.gemini/antigravity
 config_dir: /home/user/.gemini/config
@@ -148,6 +149,7 @@ sync:
 ```yaml
 machine_name: windows-pc
 language: auto
+color: auto
 gemini_dir: C:\Users\user\.gemini
 antigravity_dir: C:\Users\user\.gemini\antigravity
 config_dir: C:\Users\user\.gemini\config
@@ -299,7 +301,7 @@ agysync pull
 - **`agysync version`**
   Muestra la versión, sistema operativo y arquitectura del binario (también `-v, --version`).
 
-*(Todos los subcomandos aceptan los flags globales `-c, --config <ruta>`, `-l, --lang <en|es|auto>` y `-h, --help` antes o después del subcomando. Los flags cortos pueden agruparse al estilo POSIX, por ejemplo `agysync push -pP`, `agysync pull -fPr` o `agysync push -ftm "quick sync"`.)*
+*(Todos los subcomandos aceptan los flags globales `-c, --config <ruta>`, `-l, --lang <en|es|auto>`, `--color <auto|always|never>` (también `y`/`n`; detecta TTY automáticamente y respeta `NO_COLOR`) y `-h, --help` antes o después del subcomando. Los flags cortos pueden agruparse al estilo POSIX, por ejemplo `agysync push -pP`, `agysync pull -fPr` o `agysync push -ftm "quick sync"`.)*
 
 ---
 

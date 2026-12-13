@@ -114,13 +114,14 @@ agysync man -l es | man -l -
 - **Windows:** `%APPDATA%\agysync\config.yaml`
 - **macOS:** `~/Library/Application Support/agysync/config.yaml`
 
-*(You can also override the config file location with the `AGYSYNC_CONFIG` environment variable or `-c, --config <path>`. To set the CLI language for a single run without changing `config.yaml`, use `-l, --lang <en|es|auto>` or `AGYSYNC_LANG`; to persist a setting change in `config.yaml`, use `agysync config set language <en|es|auto>` or `agysync init`.)*
+*(You can also override the config file location with the `AGYSYNC_CONFIG` environment variable or `-c, --config <path>`. To set the CLI language or color mode for a single run without changing `config.yaml`, use `-l, --lang <en|es|auto>` / `AGYSYNC_LANG` or `--color <auto|always|never>` / `AGYSYNC_COLOR` (`NO_COLOR` also disables `auto`); to persist changes in `config.yaml`, use `agysync config set language <en|es|auto>`, `agysync config set color <auto|always|never>`, or `agysync init`.)*
 
 ### Example on Linux
 
 ```yaml
 machine_name: linux-workstation
 language: auto
+color: auto
 gemini_dir: /home/user/.gemini
 antigravity_dir: /home/user/.gemini/antigravity
 config_dir: /home/user/.gemini/config
@@ -148,6 +149,7 @@ sync:
 ```yaml
 machine_name: windows-pc
 language: auto
+color: auto
 gemini_dir: C:\Users\user\.gemini
 antigravity_dir: C:\Users\user\.gemini\antigravity
 config_dir: C:\Users\user\.gemini\config
@@ -299,7 +301,7 @@ agysync pull
 - **`agysync version`**
   Prints the binary version, OS, and architecture (also `-v, --version`).
 
-*(All subcommands accept global flags `-c, --config <path>`, `-l, --lang <en|es|auto>`, and `-h, --help` before or after the subcommand. Short flags can be bundled in POSIX style, e.g. `agysync push -pP`, `agysync pull -fPr`, or `agysync push -ftm "quick sync"`.)*
+*(All subcommands accept global flags `-c, --config <path>`, `-l, --lang <en|es|auto>`, `--color <auto|always|never>` (also `y`/`n`; auto-detects TTY and honors `NO_COLOR`), and `-h, --help` before or after the subcommand. Short flags can be bundled in POSIX style, e.g. `agysync push -pP`, `agysync pull -fPr`, or `agysync push -ftm "quick sync"`.)*
 
 ---
 

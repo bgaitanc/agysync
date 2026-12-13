@@ -5,6 +5,7 @@ agysync \- respaldo y sincronización multi\-SO de conversaciones de Google Anti
 .B agysync
 .RI [ \-c | \-\-config " " \fIruta\fR ]
 .RI [ \-l | \-\-lang " " \fIen|es|auto\fR ]
+.RI [ \-\-color " " \fIauto|always|never\fR ]
 .I comando
 .RI [ opciones ]
 .br
@@ -69,6 +70,14 @@ Ruta a \fBconfig.yaml\fR. Tiene prioridad sobre la ruta por defecto del SO y
 .BR \-l ", " \-\-lang " " \fIen|es|auto\fR
 Idioma del CLI para esta ejecución (\fBen\fR, \fBes\fR o \fBauto\fR).
 Tiene prioridad sobre \fBAGYSYNC_LANG\fR y \fBlanguage\fR en \fBconfig.yaml\fR.
+.TP
+.BR \-\-color " " \fIauto|always|never\fR
+Modo de color ANSI (\fBauto\fR, \fBalways\fR o \fBnever\fR; también acepta
+\fBy\fR/\fBn\fR).
+Tiene prioridad sobre \fBAGYSYNC_COLOR\fR y \fBcolor\fR en \fBconfig.yaml\fR.
+En modo \fBauto\fR solo se activa en terminales interactivas salvo que estén
+definidas \fBNO_COLOR\fR o \fBTERM=dumb\fR.
+Las salidas crudas de \fBman\fR y \fBconfig get\fR nunca llevan color.
 .TP
 .BR \-h ", " \-\-help
 Muestra la ayuda de uso del comando raíz o del subcomando indicado y termina.
@@ -273,6 +282,7 @@ Ejemplo de \fBconfig.yaml\fR:
 .EX
 machine_name: linux\-workstation
 language: auto
+color: auto
 gemini_dir: /home/user/.gemini
 antigravity_dir: /home/user/.gemini/antigravity
 config_dir: /home/user/.gemini/config
@@ -303,6 +313,13 @@ Sobreescribe la ruta por defecto a \fBconfig.yaml\fR (superado por
 .B AGYSYNC_LANG
 Sobreescribe el idioma configurado del CLI (\fBen\fR, \fBes\fR, \fBauto\fR;
 superado por \fB\-l, \-\-lang\fR).
+.TP
+.B AGYSYNC_COLOR
+Sobreescribe el modo de color ANSI configurado (\fBauto\fR, \fBalways\fR,
+\fBnever\fR; superado por \fB\-\-color\fR).
+.TP
+.B NO_COLOR
+Cuando no está vacía, desactiva los colores ANSI en modo \fBauto\fR.
 .TP
 .B XDG_CONFIG_HOME
 Directorio base de configuración de usuario en Linux (por defecto \fB~/.config\fR).

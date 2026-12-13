@@ -19,9 +19,12 @@ const (
 	// EnvConfigPath overrides the default config.yaml path when set.
 	EnvConfigPath = "AGYSYNC_CONFIG"
 	// EnvLanguage overrides the configured UI language when set.
-	EnvLanguage     = "AGYSYNC_LANG"
+	EnvLanguage = "AGYSYNC_LANG"
+	// EnvColor overrides the configured ANSI color mode when set.
+	EnvColor        = "AGYSYNC_COLOR"
 	defaultBranch   = "main"
 	defaultLanguage = "auto"
+	defaultColor    = "auto"
 )
 
 // BoolPtr returns a pointer to b.
@@ -63,6 +66,7 @@ func (s SyncOptions) MCPConfigEnabled() bool {
 type Config struct {
 	MachineName    string            `yaml:"machine_name"`
 	Language       string            `yaml:"language,omitempty"`
+	Color          string            `yaml:"color,omitempty"`
 	GeminiDir      string            `yaml:"gemini_dir,omitempty"`
 	AntigravityDir string            `yaml:"antigravity_dir"`
 	ConfigDir      string            `yaml:"config_dir"`
@@ -128,6 +132,7 @@ func DefaultConfig() (*Config, error) {
 	cfg := &Config{
 		MachineName:    host,
 		Language:       defaultLanguage,
+		Color:          defaultColor,
 		GeminiDir:      filepath.Join(home, ".gemini"),
 		AntigravityDir: filepath.Join(home, ".gemini", "antigravity"),
 		ConfigDir:      filepath.Join(home, ".gemini", "config"),
@@ -162,6 +167,9 @@ func ApplyDefaults(cfg *Config) error {
 	}
 	if strings.TrimSpace(cfg.Language) == "" {
 		cfg.Language = def.Language
+	}
+	if strings.TrimSpace(cfg.Color) == "" {
+		cfg.Color = def.Color
 	}
 	if strings.TrimSpace(cfg.AntigravityDir) == "" {
 		cfg.AntigravityDir = def.AntigravityDir
@@ -239,6 +247,21 @@ func PeekLanguage(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(doc.Language)
+}
+
+// PeekColor reads only the color field from a YAML config file without failing on missing files.
+func PeekColor(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Color string `yaml:"color"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.Color)
 }
 
 // Save writes cfg to path in YAML format, creating parent directories as needed.

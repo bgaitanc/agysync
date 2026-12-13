@@ -12,6 +12,7 @@ import (
 
 	manpages "github.com/bgaitanc/agysync/docs/man"
 	"github.com/bgaitanc/agysync/internal/config"
+	"github.com/bgaitanc/agysync/internal/ui"
 )
 
 func TestCLIShortFlagsAndBundling(t *testing.T) {
@@ -683,5 +684,163 @@ func TestCLIManCommand(t *testing.T) {
 	errOut.Reset()
 	if code := run([]string{"man", "unexpected"}, strings.NewReader(""), &out, &errOut); code != 2 || errOut.Len() == 0 {
 		t.Fatalf("man unexpected failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+}
+
+func TestCLIColorFlagsEnvAndConfig(t *testing.T) {
+	t.Setenv(config.EnvLanguage, "")
+	t.Setenv(config.EnvColor, "")
+	t.Setenv(ui.EnvNoColor, "")
+	t.Setenv("TERM", "xterm-256color")
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "cfg.yaml")
+	agyDir := filepath.Join(tmp, "antigravity")
+	cfgDir := filepath.Join(tmp, "config")
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(cfgDir, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := run([]string{
+		"init",
+		"--config", cfgPath,
+		"--lang", "en",
+		"--non-interactive",
+		"--machine", "color-box",
+		"--antigravity-dir", agyDir,
+		"--config-dir", cfgDir,
+		"--repo-path", repoDir,
+	}, strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("init failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+
+	// Default auto mode on non-TTY bytes.Buffer produces zero ANSI escapes.
+	for _, args := range [][]string{
+		{"--help"},
+		{"version"},
+		{"status", "--config", cfgPath},
+		{"push", "--dry-run", "--config", cfgPath},
+		{"pull", "--dry-run", "--config", cfgPath},
+		{"doctor", "--config", cfgPath},
+		{"config", "list", "--config", cfgPath},
+	} {
+		out.Reset()
+		errOut.Reset()
+		code = run(args, strings.NewReader(""), &out, &errOut)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q err=%q", args, code, out.String(), errOut.String())
+		}
+		if strings.Contains(out.String(), "\x1b[") || strings.Contains(errOut.String(), "\x1b[") {
+			t.Fatalf("%v emitted ANSI on non-TTY in auto mode: out=%q err=%q", args, out.String(), errOut.String())
+		}
+	}
+
+	// --color always and --color=y emit ANSI and round-trip cleanly via StripANSI.
+	roundTripCmds := [][]string{
+		{"--help"},
+		{"version"},
+		{"status", "--config", cfgPath},
+		{"push", "--dry-run", "--config", cfgPath},
+		{"pull", "--dry-run", "--config", cfgPath},
+		{"doctor", "--config", cfgPath},
+		{"config", "list", "--config", cfgPath},
+	}
+	for _, base := range roundTripCmds {
+		var plainOut, plainErr bytes.Buffer
+		plainArgs := append(append([]string{}, base...), "--color", "never")
+		if c := run(plainArgs, strings.NewReader(""), &plainOut, &plainErr); c != 0 {
+			t.Fatalf("%v failed: code=%d err=%q", plainArgs, c, plainErr.String())
+		}
+
+		var colorOut, colorErr bytes.Buffer
+		colorArgs := append(append([]string{}, base...), "--color=always")
+		if c := run(colorArgs, strings.NewReader(""), &colorOut, &colorErr); c != 0 {
+			t.Fatalf("%v failed: code=%d err=%q", colorArgs, c, colorErr.String())
+		}
+		if !strings.Contains(colorOut.String(), "\x1b[") {
+			t.Fatalf("%v expected ANSI in stdout, got %q", colorArgs, colorOut.String())
+		}
+		if ui.StripANSI(colorOut.String()) != plainOut.String() {
+			t.Fatalf("%v StripANSI mismatch:\ngot:\n%q\nwant:\n%q", colorArgs, ui.StripANSI(colorOut.String()), plainOut.String())
+		}
+	}
+
+	// Subcommand --help on stderr with --color=y and --color=n.
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"push", "--help", "--color=y"}, strings.NewReader(""), &out, &errOut); c != 0 || !strings.Contains(errOut.String(), "\x1b[") {
+		t.Fatalf("push --help --color=y expected ANSI on stderr: code=%d err=%q", c, errOut.String())
+	}
+
+	// --color does NOT mutate config.yaml.
+	loaded, err := config.Load(cfgPath)
+	if err != nil || loaded.Color != "auto" {
+		t.Fatalf("--color must not mutate config.yaml, got color=%q err=%v", loaded.Color, err)
+	}
+
+	// Precedence: --color > AGYSYNC_COLOR > config.yaml > auto; NO_COLOR suppresses auto.
+	t.Setenv(config.EnvColor, "always")
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"status", "--config", cfgPath}, strings.NewReader(""), &out, &errOut); c != 0 || !strings.Contains(out.String(), "\x1b[") {
+		t.Fatalf("AGYSYNC_COLOR=always should enable color: code=%d out=%q", c, out.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"status", "--config", cfgPath, "--color=n"}, strings.NewReader(""), &out, &errOut); c != 0 || strings.Contains(out.String(), "\x1b[") {
+		t.Fatalf("--color=n must override AGYSYNC_COLOR=always: code=%d out=%q", c, out.String())
+	}
+	t.Setenv(config.EnvColor, "")
+
+	// Persist color=always via config set, verify immediate color output and raw config get / man output.
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"config", "set", "--config", cfgPath, "color", "always"}, strings.NewReader(""), &out, &errOut); c != 0 || !strings.Contains(out.String(), "\x1b[") {
+		t.Fatalf("config set color always expected immediate ANSI output: code=%d out=%q err=%q", c, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"config", "get", "--config", cfgPath, "--color", "always", "color"}, strings.NewReader(""), &out, &errOut); c != 0 || out.String() != "always\n" {
+		t.Fatalf("config get must stay raw without ANSI: code=%d out=%q err=%q", c, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"man", "--color", "always", "-l", "en"}, strings.NewReader(""), &out, &errOut); c != 0 || out.String() != manpages.EN {
+		t.Fatalf("man --color always must emit raw roff without ANSI: code=%d err=%q", c, errOut.String())
+	}
+
+	// config unset color resets to auto.
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"config", "unset", "--config", cfgPath, "color"}, strings.NewReader(""), &out, &errOut); c != 0 || strings.Contains(out.String(), "\x1b[") {
+		t.Fatalf("config unset color expected reset to auto (no ANSI on buffer): code=%d out=%q err=%q", c, out.String(), errOut.String())
+	}
+
+	// NO_COLOR=1 keeps auto disabled; invalid --color returns exit 2.
+	t.Setenv(ui.EnvNoColor, "1")
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"version"}, strings.NewReader(""), &out, &errOut); c != 0 || strings.Contains(out.String(), "\x1b[") {
+		t.Fatalf("NO_COLOR=1 should suppress ANSI in auto mode: code=%d out=%q", c, out.String())
+	}
+	t.Setenv(ui.EnvNoColor, "")
+
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"--color", "purple", "version"}, strings.NewReader(""), &out, &errOut); c != 2 || !strings.Contains(errOut.String(), "purple") {
+		t.Fatalf("invalid --color should return exit 2: code=%d err=%q", c, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if c := run([]string{"status", "--config", cfgPath, "--color", "purple"}, strings.NewReader(""), &out, &errOut); c != 2 || !strings.Contains(errOut.String(), "purple") {
+		t.Fatalf("invalid subcommand --color should return exit 2: code=%d err=%q", c, errOut.String())
 	}
 }

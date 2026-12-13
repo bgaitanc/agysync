@@ -5,14 +5,16 @@ var catalogEs = map[Key]string{
 	KeyCLIErrorPrefix:       "Error: %v",
 	KeyCLIFlagConfig:        "Ruta a config.yaml",
 	KeyCLIFlagLang:          "Idioma del CLI (en, es, auto)",
+	KeyCLIFlagColor:         "Modo de color ANSI (auto, always, never; también y/n)",
 	KeyCLIFlagHelp:          "Muestra ayuda para este comando",
 	KeyCLIFlagVersion:       "Muestra la versión instalada",
 	KeyCLIUnsupportedLang:   "idioma no soportado %q (soportados: en, es, auto)",
+	KeyCLIUnsupportedColor:  "modo de color no soportado %q (soportados: auto, always, never, y, n)",
 	KeyCLIUnknownSubcommand: "Subcomando desconocido: %q",
 	KeyCLIUsage: `agysync — Respaldo y sincronización multi-SO de conversaciones de Antigravity
 
 Uso:
-  agysync [-c|--config <ruta>] [-l|--lang <en|es|auto>] <comando> [opciones]
+  agysync [-c|--config <ruta>] [-l|--lang <en|es|auto>] [--color <auto|always|never>] <comando> [opciones]
 
 Comandos:
   init            Crea config.yaml local detectando rutas de Antigravity y proyectos
@@ -29,6 +31,7 @@ Comandos:
 Opciones globales:
   -c, --config <ruta>          Ruta a config.yaml
   -l, --lang <en|es|auto>      Idioma del CLI (en, es, auto)
+      --color <modo>           Modo de color ANSI (auto, always, never; también y/n)
   -h, --help                   Muestra ayuda para este comando
   -v, --version                Muestra la versión instalada
 
@@ -81,11 +84,11 @@ Acciones:
   unset <clave>         Elimina una entrada roots.<nombre> o restablece su valor por defecto
 
 Claves soportadas:
-  machine_name, language (en|es|auto), gemini_dir, antigravity_dir, config_dir,
-  repo_path, remote_url, branch, backup_dir, roots.<nombre>,
-  sync.include_step_outputs, sync.include_thinking_in_md, sync.max_file_size_mb,
-  sync.keep_pre_sync_backups, sync.include_global_rules, sync.include_global_skills,
-  sync.include_plugins_manifest, sync.include_mcp_config
+  machine_name, language (en|es|auto), color (auto|always|never), gemini_dir,
+  antigravity_dir, config_dir, repo_path, remote_url, branch, backup_dir,
+  roots.<nombre>, sync.include_step_outputs, sync.include_thinking_in_md,
+  sync.max_file_size_mb, sync.keep_pre_sync_backups, sync.include_global_rules,
+  sync.include_global_skills, sync.include_plugins_manifest, sync.include_mcp_config
 
 Ejecuta "agysync config <acción> --help" para ver detalles de cada acción.`,
 	KeyConfigListUsageHeader:    "Uso: agysync config list\n\nLista todas las claves y valores efectivos de configuración.",
@@ -196,6 +199,7 @@ Ejecuta "agysync config <acción> --help" para ver detalles de cada acción.`,
 	KeyDoctorCfgErr:        "config: %v",
 	KeyDoctorCfgOK:         "config cargada: %s (máquina=%s, idioma=%s)",
 	KeyDoctorLangInvalid:   "idioma no soportado %q en config.yaml; usando %s (soportados: en, es, auto)",
+	KeyDoctorColorInvalid:  "modo de color no soportado %q en config.yaml; usando %s (soportados: auto, always, never)",
 	KeyDoctorAgyDirMissing: "antigravity_dir no encontrado: %s",
 	KeyDoctorAgyDirOK:      "antigravity_dir: %s",
 	KeyDoctorDaemonErr:     "no se pudo comprobar daemon: %v",

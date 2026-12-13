@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/bgaitanc/agysync/internal/i18n"
+	"github.com/bgaitanc/agysync/internal/ui"
 )
 
 // Entry represents a flattened dot-notation configuration key and its formatted value.
@@ -61,6 +62,7 @@ func ListEntries(cfg *Config) []Entry {
 	entries := []Entry{
 		{Key: "machine_name", Value: cfg.MachineName},
 		{Key: "language", Value: cfg.Language},
+		{Key: "color", Value: cfg.Color},
 		{Key: "gemini_dir", Value: cfg.GeminiDir},
 		{Key: "antigravity_dir", Value: cfg.AntigravityDir},
 		{Key: "config_dir", Value: cfg.ConfigDir},
@@ -113,6 +115,8 @@ func GetValue(cfg *Config, key string) (string, error) {
 		return cfg.MachineName, nil
 	case "language":
 		return cfg.Language, nil
+	case "color":
+		return cfg.Color, nil
 	case "gemini_dir":
 		return cfg.GeminiDir, nil
 	case "antigravity_dir":
@@ -204,6 +208,14 @@ func SetValue(cfg *Config, key, rawVal string) (string, error) {
 		cfg.Language = string(loc)
 		return string(loc), nil
 
+	case "color":
+		mode, ok := ui.NormalizeMode(val)
+		if !ok {
+			return "", fmt.Errorf("%w: supported: auto, always, never", ErrInvalidValue)
+		}
+		cfg.Color = string(mode)
+		return string(mode), nil
+
 	case "sync.include_step_outputs",
 		"sync.include_thinking_in_md",
 		"sync.include_global_rules",
@@ -265,6 +277,8 @@ func UnsetValue(cfg *Config, key string) (removed bool, newVal string, err error
 		cfg.MachineName = ""
 	case "language":
 		cfg.Language = ""
+	case "color":
+		cfg.Color = ""
 	case "gemini_dir":
 		cfg.GeminiDir = ""
 	case "antigravity_dir":

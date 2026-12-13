@@ -5,6 +5,7 @@ agysync \- cross-OS backup and sync for Google Antigravity conversations
 .B agysync
 .RI [ \-c | \-\-config " " \fIpath\fR ]
 .RI [ \-l | \-\-lang " " \fIen|es|auto\fR ]
+.RI [ \-\-color " " \fIauto|always|never\fR ]
 .I command
 .RI [ options ]
 .br
@@ -69,6 +70,14 @@ Path to \fBconfig.yaml\fR. Overrides the default per\-OS location and
 .BR \-l ", " \-\-lang " " \fIen|es|auto\fR
 CLI language for this invocation (\fBen\fR, \fBes\fR, or \fBauto\fR).
 Overrides \fBAGYSYNC_LANG\fR and \fBlanguage\fR in \fBconfig.yaml\fR.
+.TP
+.BR \-\-color " " \fIauto|always|never\fR
+ANSI color output mode (\fBauto\fR, \fBalways\fR, or \fBnever\fR; also
+accepts \fBy\fR/\fBn\fR).
+Overrides \fBAGYSYNC_COLOR\fR and \fBcolor\fR in \fBconfig.yaml\fR.
+In \fBauto\fR mode, color is enabled only on interactive terminals unless
+\fBNO_COLOR\fR or \fBTERM=dumb\fR is set.
+Raw \fBman\fR and \fBconfig get\fR output is never colorized.
 .TP
 .BR \-h ", " \-\-help
 Show usage help for the root command or the specified subcommand and exit.
@@ -265,6 +274,7 @@ Example \fBconfig.yaml\fR:
 .EX
 machine_name: linux\-workstation
 language: auto
+color: auto
 gemini_dir: /home/user/.gemini
 antigravity_dir: /home/user/.gemini/antigravity
 config_dir: /home/user/.gemini/config
@@ -295,6 +305,13 @@ Override the default path to \fBconfig.yaml\fR
 .B AGYSYNC_LANG
 Override the configured CLI language (\fBen\fR, \fBes\fR, \fBauto\fR; overridden
 by \fB\-l, \-\-lang\fR).
+.TP
+.B AGYSYNC_COLOR
+Override the configured ANSI color mode (\fBauto\fR, \fBalways\fR, \fBnever\fR;
+overridden by \fB\-\-color\fR).
+.TP
+.B NO_COLOR
+When non\-empty, disables ANSI color output in \fBauto\fR mode.
 .TP
 .B XDG_CONFIG_HOME
 Base directory for user configuration on Linux (defaults to \fB~/.config\fR).

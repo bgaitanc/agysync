@@ -23,6 +23,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
 	"github.com/bgaitanc/agysync/internal/syncer"
+	"github.com/bgaitanc/agysync/internal/ui"
 )
 
 var version = "dev"
@@ -30,6 +31,7 @@ var version = "dev"
 type globalOpts struct {
 	cfgPath string
 	lang    string
+	color   string
 }
 
 func main() {
@@ -58,6 +60,26 @@ func resolveTranslator(cfgPath, langFlag string) (tr *i18n.Translator, fallbackT
 	return i18n.New(locale), fallbackTr, nil
 }
 
+func resolveColorMode(cfgPath, colorFlag string) (ui.Mode, ui.Mode, error) {
+	peekPath := cfgPath
+	if peekPath == "" {
+		if p, pErr := config.DefaultConfigPath(); pErr == nil {
+			peekPath = p
+		}
+	}
+	peekColor := ""
+	if peekPath != "" {
+		peekColor = config.PeekColor(peekPath)
+	}
+
+	fallbackMode, _ := ui.ResolveMode("", os.Getenv(config.EnvColor), peekColor)
+	mode, err := ui.ResolveMode(colorFlag, os.Getenv(config.EnvColor), peekColor)
+	if err != nil {
+		return fallbackMode, fallbackMode, err
+	}
+	return mode, fallbackMode, nil
+}
+
 func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	rootFS := pflag.NewFlagSet("agysync", pflag.ContinueOnError)
 	rootFS.SetInterspersed(false)
@@ -65,75 +87,155 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	rootFS.Usage = func() {}
 	cfgFlag := rootFS.StringP("config", "c", "", "")
 	langFlag := rootFS.StringP("lang", "l", "", "")
+	colorFlag := rootFS.String("color", "", "")
 	helpFlag := rootFS.BoolP("help", "h", false, "")
 	verFlag := rootFS.BoolP("version", "v", false, "")
 
 	if err := rootFS.Parse(args); err != nil {
 		_, fallbackTr, _ := resolveTranslator(*cfgFlag, "")
-		fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, err))
+		_, fallbackMode, _ := resolveColorMode(*cfgFlag, "")
+		errStyle := ui.ForWriter(fallbackMode, errOut)
+		fmt.Fprintln(errOut, errStyle.ErrorLine(fallbackTr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 2
 	}
 
 	tr, fallbackTr, langErr := resolveTranslator(*cfgFlag, *langFlag)
+	colorMode, fallbackColorMode, colorErr := resolveColorMode(*cfgFlag, *colorFlag)
 	if langErr != nil {
-		fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, *langFlag)))
+		errStyle := ui.ForWriter(colorMode, errOut)
+		fmt.Fprintln(errOut, errStyle.ErrorLine(fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, *langFlag))))
+		return 2
+	}
+	if colorErr != nil {
+		errStyle := ui.ForWriter(fallbackColorMode, errOut)
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyCLIUnsupportedColor, *colorFlag))))
 		return 2
 	}
 
+	outStyle := ui.ForWriter(colorMode, out)
+	errStyle := ui.ForWriter(colorMode, errOut)
+
 	if *helpFlag {
-		printUsage(out, tr)
+		printUsage(out, tr, outStyle)
 		return 0
 	}
 	if *verFlag {
-		fmt.Fprintf(out, "agysync %s (%s/%s)\n", effectiveVersion(), runtime.GOOS, runtime.GOARCH)
+		printVersion(out, outStyle)
 		return 0
 	}
 
 	rest := rootFS.Args()
 	if len(rest) == 0 {
-		printUsage(out, tr)
+		printUsage(out, tr, outStyle)
 		return 0
 	}
 
-	opts := globalOpts{cfgPath: *cfgFlag, lang: *langFlag}
+	opts := globalOpts{cfgPath: *cfgFlag, lang: *langFlag, color: *colorFlag}
 	sub := rest[0]
 	subArgs := rest[1:]
 
 	switch sub {
 	case "help":
-		printUsage(out, tr)
+		var helpReq bool
+		tr, outStyle, _, helpReq, code := parseTailGlobalFlags("help", opts, subArgs, tr, out, errOut, outStyle, errStyle)
+		if code != 0 {
+			return code
+		}
+		_ = helpReq
+		printUsage(out, tr, outStyle)
 		return 0
 	case "version":
-		fmt.Fprintf(out, "agysync %s (%s/%s)\n", effectiveVersion(), runtime.GOOS, runtime.GOARCH)
+		tr, outStyle, _, helpReq, code := parseTailGlobalFlags("version", opts, subArgs, tr, out, errOut, outStyle, errStyle)
+		if code != 0 {
+			return code
+		}
+		if helpReq {
+			printUsage(out, tr, outStyle)
+			return 0
+		}
+		printVersion(out, outStyle)
 		return 0
 	case "init":
-		return cmdInit(opts, subArgs, in, out, errOut, tr)
+		return cmdInit(opts, subArgs, in, out, errOut, tr, outStyle, errStyle)
 	case "config":
-		return cmdConfig(opts, subArgs, out, errOut, tr)
+		return cmdConfig(opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "status":
-		return cmdStatus(opts, subArgs, out, errOut, tr)
+		return cmdStatus(opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "push":
-		return cmdPush(opts, subArgs, out, errOut, tr)
+		return cmdPush(opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "pull":
-		return cmdPull(opts, subArgs, out, errOut, tr)
+		return cmdPull(opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "export-md":
-		return cmdExportMD(opts, subArgs, out, errOut, tr)
+		return cmdExportMD(opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "restore-backup":
-		return cmdRestoreBackup(opts, subArgs, out, errOut, tr)
+		return cmdRestoreBackup(opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "doctor":
-		return cmdDoctor(opts, subArgs, out, errOut, tr)
+		return cmdDoctor(opts, subArgs, out, errOut, tr, outStyle, errStyle, colorMode)
 	case "man":
-		return cmdMan(opts, subArgs, out, errOut, tr)
+		return cmdMan(opts, subArgs, out, errOut, tr, errStyle)
 	default:
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIUnknownSubcommand, sub))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIUnknownSubcommand, sub)))
 		fmt.Fprintln(errOut)
-		printUsage(errOut, tr)
+		printUsage(errOut, tr, errStyle)
 		return 2
 	}
 }
 
-func printUsage(w io.Writer, tr *i18n.Translator) {
-	fmt.Fprint(w, tr.T(i18n.KeyCLIUsage))
+func printUsage(w io.Writer, tr *i18n.Translator, st *ui.Style) {
+	fmt.Fprint(w, st.FormatUsage(tr.T(i18n.KeyCLIUsage)))
+}
+
+func printVersion(w io.Writer, st *ui.Style) {
+	fmt.Fprintf(w, "%s %s %s\n",
+		st.BoldGreen("agysync"),
+		st.BoldCyan(effectiveVersion()),
+		st.Dim(fmt.Sprintf("(%s/%s)", runtime.GOOS, runtime.GOARCH)))
+}
+
+func parseTailGlobalFlags(
+	name string,
+	opts globalOpts,
+	args []string,
+	tr *i18n.Translator,
+	out, errOut io.Writer,
+	outStyle, errStyle *ui.Style,
+) (*i18n.Translator, *ui.Style, *ui.Style, bool, int) {
+	if len(args) == 0 {
+		return tr, outStyle, errStyle, false, 0
+	}
+	ctx := newSubFlagSet(name, tr, nil)
+	if err := ctx.fs.Parse(args); err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return tr, outStyle, errStyle, false, 2
+	}
+	if ctx.fs.Changed("config") {
+		opts.cfgPath = *ctx.cfgFlag
+	}
+	if ctx.fs.Changed("lang") {
+		opts.lang = *ctx.langFlag
+	}
+	if ctx.fs.Changed("color") {
+		opts.color = *ctx.colorFlag
+	}
+	if ctx.fs.Changed("config") || ctx.fs.Changed("color") {
+		resolvedMode, fallbackMode, colorErr := resolveColorMode(opts.cfgPath, opts.color)
+		if colorErr != nil {
+			errSt := ui.ForWriter(fallbackMode, errOut)
+			fmt.Fprintln(errOut, errSt.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyCLIUnsupportedColor, opts.color))))
+			return tr, outStyle, errStyle, false, 2
+		}
+		outStyle = ui.ForWriter(resolvedMode, out)
+		errStyle = ui.ForWriter(resolvedMode, errOut)
+	}
+	if ctx.fs.Changed("config") || ctx.fs.Changed("lang") {
+		resolved, fallbackTr, langErr := resolveTranslator(opts.cfgPath, opts.lang)
+		if langErr != nil {
+			fmt.Fprintln(errOut, errStyle.ErrorLine(fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, opts.lang))))
+			return tr, outStyle, errStyle, false, 2
+		}
+		tr = resolved
+	}
+	return tr, outStyle, errStyle, *ctx.helpFlag, 0
 }
 
 func effectiveVersion() string {
@@ -172,10 +274,11 @@ func resolveVersion(ldflagsVersion string, info *debug.BuildInfo) string {
 }
 
 type subFlagContext struct {
-	fs       *pflag.FlagSet
-	cfgFlag  *string
-	langFlag *string
-	helpFlag *bool
+	fs        *pflag.FlagSet
+	cfgFlag   *string
+	langFlag  *string
+	colorFlag *string
+	helpFlag  *bool
 }
 
 func newSubFlagSet(name string, tr *i18n.Translator, register func(fs *pflag.FlagSet, tr *i18n.Translator)) *subFlagContext {
@@ -189,15 +292,15 @@ func newSubFlagSet(name string, tr *i18n.Translator, register func(fs *pflag.Fla
 	}
 	ctx.cfgFlag = fs.StringP("config", "c", "", tr.T(i18n.KeyCLIFlagConfig))
 	ctx.langFlag = fs.StringP("lang", "l", "", tr.T(i18n.KeyCLIFlagLang))
+	ctx.colorFlag = fs.String("color", "", tr.T(i18n.KeyCLIFlagColor))
 	ctx.helpFlag = fs.BoolP("help", "h", false, tr.T(i18n.KeyCLIFlagHelp))
 	return ctx
 }
 
-func printSubUsage(fs *pflag.FlagSet, headerKey i18n.Key, tr *i18n.Translator, w io.Writer) {
-	fmt.Fprintln(w, tr.T(headerKey))
+func printSubUsage(fs *pflag.FlagSet, headerKey i18n.Key, tr *i18n.Translator, w io.Writer, st *ui.Style) {
+	fmt.Fprintln(w, st.FormatUsage(tr.T(headerKey)))
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, tr.T(i18n.KeyCLIOptionsHeader))
-	fmt.Fprint(w, fs.FlagUsages())
+	fmt.Fprint(w, st.FormatUsage(tr.T(i18n.KeyCLIOptionsHeader)+"\n"+fs.FlagUsages()))
 }
 
 func parseSubFlags(
@@ -206,18 +309,22 @@ func parseSubFlags(
 	opts globalOpts,
 	args []string,
 	tr *i18n.Translator,
-	errOut io.Writer,
+	out, errOut io.Writer,
+	outStyle, errStyle *ui.Style,
 	register func(fs *pflag.FlagSet, tr *i18n.Translator),
-) (fs *pflag.FlagSet, outOpts globalOpts, outTr *i18n.Translator, done bool, code int) {
+) (fs *pflag.FlagSet, outOpts globalOpts, outTr *i18n.Translator, resOutStyle, resErrStyle *ui.Style, colorMode ui.Mode, done bool, code int) {
 	ctx := newSubFlagSet(name, tr, register)
 	outOpts = opts
 	outTr = tr
+	resOutStyle = outStyle
+	resErrStyle = errStyle
+	colorMode, _, _ = resolveColorMode(opts.cfgPath, opts.color)
 
 	if err := ctx.fs.Parse(args); err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, resErrStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		fmt.Fprintln(errOut)
-		printSubUsage(ctx.fs, headerKey, tr, errOut)
-		return ctx.fs, outOpts, outTr, true, 2
+		printSubUsage(ctx.fs, headerKey, tr, errOut, resErrStyle)
+		return ctx.fs, outOpts, outTr, resOutStyle, resErrStyle, colorMode, true, 2
 	}
 
 	if ctx.fs.Changed("config") {
@@ -226,11 +333,25 @@ func parseSubFlags(
 	if ctx.fs.Changed("lang") {
 		outOpts.lang = *ctx.langFlag
 	}
+	if ctx.fs.Changed("color") {
+		outOpts.color = *ctx.colorFlag
+	}
+	if ctx.fs.Changed("config") || ctx.fs.Changed("color") {
+		resolvedMode, fallbackMode, colorErr := resolveColorMode(outOpts.cfgPath, outOpts.color)
+		if colorErr != nil {
+			errSt := ui.ForWriter(fallbackMode, errOut)
+			fmt.Fprintln(errOut, errSt.ErrorLine(outTr.T(i18n.KeyCLIErrorPrefix, outTr.T(i18n.KeyCLIUnsupportedColor, outOpts.color))))
+			return ctx.fs, outOpts, outTr, resOutStyle, resErrStyle, fallbackMode, true, 2
+		}
+		colorMode = resolvedMode
+		resOutStyle = ui.ForWriter(colorMode, out)
+		resErrStyle = ui.ForWriter(colorMode, errOut)
+	}
 	if ctx.fs.Changed("config") || ctx.fs.Changed("lang") {
 		resolved, fallbackTr, langErr := resolveTranslator(outOpts.cfgPath, outOpts.lang)
 		if langErr != nil {
-			fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, outOpts.lang)))
-			return ctx.fs, outOpts, outTr, true, 2
+			fmt.Fprintln(errOut, resErrStyle.ErrorLine(fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, outOpts.lang))))
+			return ctx.fs, outOpts, outTr, resOutStyle, resErrStyle, colorMode, true, 2
 		}
 		outTr = resolved
 	}
@@ -240,11 +361,11 @@ func parseSubFlags(
 		if outTr.Locale() != tr.Locale() {
 			helpFS = newSubFlagSet(name, outTr, register).fs
 		}
-		printSubUsage(helpFS, headerKey, outTr, errOut)
-		return ctx.fs, outOpts, outTr, true, 0
+		printSubUsage(helpFS, headerKey, outTr, errOut, resErrStyle)
+		return ctx.fs, outOpts, outTr, resOutStyle, resErrStyle, colorMode, true, 0
 	}
 
-	return ctx.fs, outOpts, outTr, false, 0
+	return ctx.fs, outOpts, outTr, resOutStyle, resErrStyle, colorMode, false, 0
 }
 
 func resolveAndLoadConfig(cfgOverride string, tr *i18n.Translator) (*config.Config, string, error) {
@@ -263,10 +384,10 @@ func resolveAndLoadConfig(cfgOverride string, tr *i18n.Translator) (*config.Conf
 	return cfg, p, nil
 }
 
-func cmdInit(opts globalOpts, args []string, in io.Reader, out, errOut io.Writer, tr *i18n.Translator) int {
+func cmdInit(opts globalOpts, args []string, in io.Reader, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var remote, machine, repoPath, branch, agyDir, cfgDir *string
 	var nonInteractive, force *bool
-	_, opts, tr, done, code := parseSubFlags("init", i18n.KeyInitUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("init", i18n.KeyInitUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		remote = fs.StringP("remote", "r", "", tr.T(i18n.KeyInitFlagRemote))
 		machine = fs.StringP("machine", "m", "", tr.T(i18n.KeyInitFlagMachine))
 		repoPath = fs.StringP("repo-path", "p", "", tr.T(i18n.KeyInitFlagRepoPath))
@@ -285,21 +406,21 @@ func cmdInit(opts globalOpts, args []string, in io.Reader, out, errOut io.Writer
 		var err error
 		cfgPath, err = config.DefaultConfigPath()
 		if err != nil {
-			fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+			fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 			return 1
 		}
 	}
 
 	if _, err := os.Stat(cfgPath); err == nil && !*force {
 		if *nonInteractive {
-			fmt.Fprintln(errOut, tr.T(i18n.KeyInitFileExists, cfgPath))
+			fmt.Fprintln(errOut, errStyle.Red(tr.T(i18n.KeyInitFileExists, cfgPath)))
 			return 1
 		}
 	}
 
 	cfg, err := config.DefaultConfig()
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 	if strings.TrimSpace(opts.lang) != "" {
@@ -332,31 +453,31 @@ func cmdInit(opts globalOpts, args []string, in io.Reader, out, errOut io.Writer
 	if !*nonInteractive {
 		reader := bufio.NewReader(in)
 		if _, err := os.Stat(cfgPath); err == nil && !*force {
-			ans := promptLine(reader, out, tr.T(i18n.KeyInitPromptOverwrite, cfgPath), "n")
+			ans := promptLine(reader, out, tr.T(i18n.KeyInitPromptOverwrite, cfgPath), "n", outStyle)
 			if !isAffirmative(ans) {
-				fmt.Fprintln(out, tr.T(i18n.KeyInitCancelled))
+				fmt.Fprintln(out, outStyle.Yellow(tr.T(i18n.KeyInitCancelled)))
 				return 0
 			}
 		}
 
 		for {
-			langAns := promptLine(reader, out, tr.T(i18n.KeyInitPromptLanguage, cfg.Language), cfg.Language)
+			langAns := promptLine(reader, out, tr.T(i18n.KeyInitPromptLanguage, cfg.Language), cfg.Language, outStyle)
 			if normLoc, ok := i18n.Normalize(langAns); ok {
 				cfg.Language = string(normLoc)
 				tr = i18n.New(normLoc)
 				break
 			}
-			fmt.Fprintln(out, tr.T(i18n.KeyInitInvalidLanguage, langAns))
+			fmt.Fprintln(out, outStyle.Yellow(tr.T(i18n.KeyInitInvalidLanguage, langAns)))
 		}
 
-		cfg.MachineName = promptLine(reader, out, tr.T(i18n.KeyInitPromptMachine, cfg.MachineName), cfg.MachineName)
-		cfg.RemoteURL = promptLine(reader, out, tr.T(i18n.KeyInitPromptRemoteURL, cfg.RemoteURL), cfg.RemoteURL)
-		cfg.RepoPath = promptLine(reader, out, tr.T(i18n.KeyInitPromptRepoPath, cfg.RepoPath), cfg.RepoPath)
+		cfg.MachineName = promptLine(reader, out, tr.T(i18n.KeyInitPromptMachine, cfg.MachineName), cfg.MachineName, outStyle)
+		cfg.RemoteURL = promptLine(reader, out, tr.T(i18n.KeyInitPromptRemoteURL, cfg.RemoteURL), cfg.RemoteURL, outStyle)
+		cfg.RepoPath = promptLine(reader, out, tr.T(i18n.KeyInitPromptRepoPath, cfg.RepoPath), cfg.RepoPath, outStyle)
 
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, tr.T(i18n.KeyInitDetectedRoots))
-		printRoots(out, cfg.Roots)
-		extra := promptLine(reader, out, tr.T(i18n.KeyInitPromptAddRoot), "")
+		fmt.Fprintln(out, outStyle.BoldCyan(tr.T(i18n.KeyInitDetectedRoots)))
+		printRoots(out, cfg.Roots, outStyle)
+		extra := promptLine(reader, out, tr.T(i18n.KeyInitPromptAddRoot), "", outStyle)
 		for strings.TrimSpace(extra) != "" {
 			if k, v, ok := strings.Cut(extra, "="); ok {
 				k = strings.TrimSpace(k)
@@ -365,49 +486,50 @@ func cmdInit(opts globalOpts, args []string, in io.Reader, out, errOut io.Writer
 					cfg.Roots[k] = v
 				}
 			} else {
-				fmt.Fprintln(out, tr.T(i18n.KeyInitInvalidRootFormat))
+				fmt.Fprintln(out, outStyle.Yellow(tr.T(i18n.KeyInitInvalidRootFormat)))
 			}
-			extra = promptLine(reader, out, tr.T(i18n.KeyInitPromptAnotherRoot), "")
+			extra = promptLine(reader, out, tr.T(i18n.KeyInitPromptAnotherRoot), "", outStyle)
 		}
 	}
 
 	if err := config.Save(cfgPath, cfg); err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyInitErrSavingConfig, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyInitErrSavingConfig, err)))
 		return 1
 	}
 
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, tr.T(i18n.KeyInitSavedConfig, cfgPath))
-	fmt.Fprintln(out, tr.T(i18n.KeyInitConfiguredRoots))
-	printRoots(out, cfg.Roots)
+	fmt.Fprintln(out, outStyle.StyleBeforeColon(tr.T(i18n.KeyInitSavedConfig, outStyle.Path(cfgPath)), outStyle.BoldGreen))
+	fmt.Fprintln(out, outStyle.BoldCyan(tr.T(i18n.KeyInitConfiguredRoots)))
+	printRoots(out, cfg.Roots, outStyle)
 
 	if cfg.RemoteURL != "" && !*nonInteractive {
 		reader := bufio.NewReader(in)
-		ans := promptLine(reader, out, tr.T(i18n.KeyInitPromptCloneRepo), "y")
+		ans := promptLine(reader, out, tr.T(i18n.KeyInitPromptCloneRepo), "y", outStyle)
 		if isAffirmative(ans) {
 			if err := gitrepo.EnsureRepo(cfg.RepoPath, cfg.RemoteURL, cfg.Branch); err != nil {
-				fmt.Fprintln(errOut, tr.T(i18n.KeyInitWarnPrepareRepo, err))
+				fmt.Fprintln(errOut, errStyle.WarnLine(tr.T(i18n.KeyInitWarnPrepareRepo, err)))
 				return 1
 			}
-			fmt.Fprintln(out, tr.T(i18n.KeyInitRepoReady, cfg.RepoPath))
+			fmt.Fprintln(out, outStyle.StyleBeforeColon(tr.T(i18n.KeyInitRepoReady, outStyle.Path(cfg.RepoPath)), outStyle.BoldGreen))
 		}
 	}
 	return 0
 }
 
-func cmdConfig(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+func cmdConfig(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	fs := pflag.NewFlagSet("config", pflag.ContinueOnError)
 	fs.SetInterspersed(false)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	cfgFlag := fs.StringP("config", "c", "", "")
 	langFlag := fs.StringP("lang", "l", "", "")
+	colorFlag := fs.String("color", "", "")
 	helpFlag := fs.BoolP("help", "h", false, "")
 
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		fmt.Fprintln(errOut)
-		fmt.Fprintln(errOut, tr.T(i18n.KeyConfigUsageHeader))
+		fmt.Fprintln(errOut, errStyle.FormatUsage(tr.T(i18n.KeyConfigUsageHeader)))
 		return 2
 	}
 	if fs.Changed("config") {
@@ -416,10 +538,23 @@ func cmdConfig(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	if fs.Changed("lang") {
 		opts.lang = *langFlag
 	}
+	if fs.Changed("color") {
+		opts.color = *colorFlag
+	}
+	if fs.Changed("config") || fs.Changed("color") {
+		resolvedMode, fallbackMode, colorErr := resolveColorMode(opts.cfgPath, opts.color)
+		if colorErr != nil {
+			errSt := ui.ForWriter(fallbackMode, errOut)
+			fmt.Fprintln(errOut, errSt.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyCLIUnsupportedColor, opts.color))))
+			return 2
+		}
+		outStyle = ui.ForWriter(resolvedMode, out)
+		errStyle = ui.ForWriter(resolvedMode, errOut)
+	}
 	if fs.Changed("config") || fs.Changed("lang") {
 		resolved, fallbackTr, langErr := resolveTranslator(opts.cfgPath, opts.lang)
 		if langErr != nil {
-			fmt.Fprintln(errOut, fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, opts.lang)))
+			fmt.Fprintln(errOut, errStyle.ErrorLine(fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, opts.lang))))
 			return 2
 		}
 		tr = resolved
@@ -427,7 +562,7 @@ func cmdConfig(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 
 	rest := fs.Args()
 	if *helpFlag || len(rest) == 0 || rest[0] == "help" {
-		fmt.Fprintln(out, tr.T(i18n.KeyConfigUsageHeader))
+		fmt.Fprintln(out, outStyle.FormatUsage(tr.T(i18n.KeyConfigUsageHeader)))
 		return 0
 	}
 
@@ -435,72 +570,86 @@ func cmdConfig(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	actionArgs := rest[1:]
 	switch action {
 	case "list":
-		return cmdConfigList(opts, actionArgs, out, errOut, tr)
+		return cmdConfigList(opts, actionArgs, out, errOut, tr, outStyle, errStyle)
 	case "get":
-		return cmdConfigGet(opts, actionArgs, out, errOut, tr)
+		return cmdConfigGet(opts, actionArgs, out, errOut, tr, outStyle, errStyle)
 	case "set":
-		return cmdConfigSet(opts, actionArgs, out, errOut, tr)
+		return cmdConfigSet(opts, actionArgs, out, errOut, tr, outStyle, errStyle)
 	case "unset":
-		return cmdConfigUnset(opts, actionArgs, out, errOut, tr)
+		return cmdConfigUnset(opts, actionArgs, out, errOut, tr, outStyle, errStyle)
 	default:
-		fmt.Fprintln(errOut, tr.T(i18n.KeyConfigUnknownAction, action))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyConfigUnknownAction, action)))
 		fmt.Fprintln(errOut)
-		fmt.Fprintln(errOut, tr.T(i18n.KeyConfigUsageHeader))
+		fmt.Fprintln(errOut, errStyle.FormatUsage(tr.T(i18n.KeyConfigUsageHeader)))
 		return 2
 	}
 }
 
-func cmdConfigList(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs, opts, tr, done, code := parseSubFlags("config list", i18n.KeyConfigListUsageHeader, opts, args, tr, errOut, nil)
+func cmdConfigList(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	fs, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("config list", i18n.KeyConfigListUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, nil)
 	if done {
 		return code
 	}
 	if len(fs.Args()) != 0 {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigListArgsErr)))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigListArgsErr))))
 		return 2
 	}
 
 	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 
 	for _, e := range config.ListEntries(cfg) {
-		fmt.Fprintf(out, "%s=%s\n", e.Key, e.Value)
+		val := styleConfigValue(e.Key, e.Value, outStyle)
+		fmt.Fprintf(out, "%s%s%s\n", outStyle.Key(e.Key), outStyle.Dim("="), val)
 	}
 	return 0
 }
 
-func cmdConfigGet(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs, opts, tr, done, code := parseSubFlags("config get", i18n.KeyConfigGetUsageHeader, opts, args, tr, errOut, nil)
+func styleConfigValue(key, val string, st *ui.Style) string {
+	switch val {
+	case "true":
+		return st.BoldGreen(val)
+	case "false":
+		return st.Dim(val)
+	}
+	if key == "sync.max_file_size_mb" || key == "sync.keep_pre_sync_backups" {
+		return st.Yellow(val)
+	}
+	return val
+}
+
+func cmdConfigGet(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	fs, opts, tr, _, errStyle, _, done, code := parseSubFlags("config get", i18n.KeyConfigGetUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, nil)
 	if done {
 		return code
 	}
 	pos := fs.Args()
 	if len(pos) != 1 {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigGetArgsErr)))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigGetArgsErr))))
 		return 2
 	}
 
 	key := strings.TrimSpace(pos[0])
 	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 
 	val, err := config.GetValue(cfg, key)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, formatConfigKeyError(err, key, tr)))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, formatConfigKeyError(err, key, tr))))
 		return 1
 	}
 	fmt.Fprintln(out, val)
 	return 0
 }
 
-func cmdConfigSet(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs, opts, tr, done, code := parseSubFlags("config set", i18n.KeyConfigSetUsageHeader, opts, args, tr, errOut, nil)
+func cmdConfigSet(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	fs, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("config set", i18n.KeyConfigSetUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, nil)
 	if done {
 		return code
 	}
@@ -512,29 +661,29 @@ func cmdConfigSet(opts globalOpts, args []string, out, errOut io.Writer, tr *i18
 	case 1:
 		k, v, ok := strings.Cut(pos[0], "=")
 		if !ok {
-			fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigSetArgsErr)))
+			fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigSetArgsErr))))
 			return 2
 		}
 		key, val = k, v
 	default:
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigSetArgsErr)))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigSetArgsErr))))
 		return 2
 	}
 
 	key = strings.TrimSpace(key)
 	cfg, cfgPath, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 
 	normVal, err := config.SetValue(cfg, key, val)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, formatConfigKeyError(err, key, tr)))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, formatConfigKeyError(err, key, tr))))
 		return 1
 	}
 	if err := config.Save(cfgPath, cfg); err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyInitErrSavingConfig, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyInitErrSavingConfig, err)))
 		return 1
 	}
 
@@ -543,39 +692,44 @@ func cmdConfigSet(opts globalOpts, args []string, out, errOut io.Writer, tr *i18
 			tr = i18n.New(loc)
 		}
 	}
+	if key == "color" && strings.TrimSpace(opts.color) == "" && strings.TrimSpace(os.Getenv(config.EnvColor)) == "" {
+		if mode, err := ui.ResolveMode("", "", cfg.Color); err == nil {
+			outStyle = ui.ForWriter(mode, out)
+		}
+	}
 
-	fmt.Fprintln(out, tr.T(i18n.KeyConfigUpdated, key, normVal, cfgPath))
+	fmt.Fprintln(out, outStyle.BoldGreen(tr.T(i18n.KeyConfigUpdated, outStyle.Key(key), outStyle.Bold(normVal), outStyle.Path(cfgPath))))
 	if key == "remote_url" {
-		warnIfGitOriginDiffers(out, cfg, tr)
+		warnIfGitOriginDiffers(out, cfg, tr, outStyle)
 	}
 	return 0
 }
 
-func cmdConfigUnset(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs, opts, tr, done, code := parseSubFlags("config unset", i18n.KeyConfigUnsetUsageHeader, opts, args, tr, errOut, nil)
+func cmdConfigUnset(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	fs, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("config unset", i18n.KeyConfigUnsetUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, nil)
 	if done {
 		return code
 	}
 	pos := fs.Args()
 	if len(pos) != 1 {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigUnsetArgsErr)))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyConfigUnsetArgsErr))))
 		return 2
 	}
 
 	key := strings.TrimSpace(pos[0])
 	cfg, cfgPath, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 
 	removed, newVal, err := config.UnsetValue(cfg, key)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, formatConfigKeyError(err, key, tr)))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, formatConfigKeyError(err, key, tr))))
 		return 1
 	}
 	if err := config.Save(cfgPath, cfg); err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyInitErrSavingConfig, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyInitErrSavingConfig, err)))
 		return 1
 	}
 
@@ -584,23 +738,28 @@ func cmdConfigUnset(opts globalOpts, args []string, out, errOut io.Writer, tr *i
 			tr = i18n.New(loc)
 		}
 	}
+	if key == "color" && strings.TrimSpace(opts.color) == "" && strings.TrimSpace(os.Getenv(config.EnvColor)) == "" {
+		if mode, err := ui.ResolveMode("", "", cfg.Color); err == nil {
+			outStyle = ui.ForWriter(mode, out)
+		}
+	}
 
 	switch {
 	case removed:
-		fmt.Fprintln(out, tr.T(i18n.KeyConfigRootRemoved, key, cfgPath))
+		fmt.Fprintln(out, outStyle.BoldGreen(tr.T(i18n.KeyConfigRootRemoved, outStyle.Key(key), outStyle.Path(cfgPath))))
 	case newVal == "":
-		fmt.Fprintln(out, tr.T(i18n.KeyConfigCleared, key, cfgPath))
+		fmt.Fprintln(out, outStyle.BoldGreen(tr.T(i18n.KeyConfigCleared, outStyle.Key(key), outStyle.Path(cfgPath))))
 	default:
-		fmt.Fprintln(out, tr.T(i18n.KeyConfigResetDefault, key, newVal, cfgPath))
+		fmt.Fprintln(out, outStyle.BoldGreen(tr.T(i18n.KeyConfigResetDefault, outStyle.Key(key), outStyle.Bold(newVal), outStyle.Path(cfgPath))))
 	}
 
 	if key == "remote_url" {
-		warnIfGitOriginDiffers(out, cfg, tr)
+		warnIfGitOriginDiffers(out, cfg, tr, outStyle)
 	}
 	return 0
 }
 
-func warnIfGitOriginDiffers(out io.Writer, cfg *config.Config, tr *i18n.Translator) {
+func warnIfGitOriginDiffers(out io.Writer, cfg *config.Config, tr *i18n.Translator, st *ui.Style) {
 	if _, err := os.Stat(filepath.Join(cfg.RepoPath, ".git")); err != nil {
 		return
 	}
@@ -609,10 +768,10 @@ func warnIfGitOriginDiffers(out io.Writer, cfg *config.Config, tr *i18n.Translat
 		return
 	}
 	if cfg.RemoteURL == "" {
-		fmt.Fprintln(out, tr.T(i18n.KeyConfigWarnRemoteStillSet, cfg.RepoPath, gitURL))
+		fmt.Fprintln(out, st.WarnLine(tr.T(i18n.KeyConfigWarnRemoteStillSet, cfg.RepoPath, gitURL)))
 		return
 	}
-	fmt.Fprintln(out, tr.T(i18n.KeyConfigWarnRemoteMismatch, cfg.RepoPath, gitURL, cfg.RepoPath, cfg.RemoteURL))
+	fmt.Fprintln(out, st.WarnLine(tr.T(i18n.KeyConfigWarnRemoteMismatch, cfg.RepoPath, gitURL, cfg.RepoPath, cfg.RemoteURL)))
 }
 
 func formatConfigKeyError(err error, key string, tr *i18n.Translator) string {
@@ -631,73 +790,73 @@ func formatConfigKeyError(err error, key string, tr *i18n.Translator) string {
 	}
 }
 
-func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	_, opts, tr, done, code := parseSubFlags("status", i18n.KeyStatusUsageHeader, opts, args, tr, errOut, nil)
+func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("status", i18n.KeyStatusUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, nil)
 	if done {
 		return code
 	}
 
 	cfg, cfgPath, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 	eng := syncer.NewEngine(cfg)
 	eng.Translator = tr
 	eng.Out = out
-	eng.Err = errOut
+	eng.Err = errStyle.WrapWarnWriter(errOut)
 
 	rep, err := eng.Status()
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 
-	fmt.Fprintln(out, tr.T(i18n.KeyStatusMachine, cfg.MachineName, runtime.GOOS))
-	fmt.Fprintln(out, tr.T(i18n.KeyStatusConfig, cfgPath))
-	fmt.Fprintln(out, tr.T(i18n.KeyStatusRepoData, cfg.RepoPath, rep.RepoExists))
+	fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusMachine, outStyle.Bold(cfg.MachineName), outStyle.Dim(runtime.GOOS))))
+	fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusConfig, outStyle.Path(cfgPath))))
+	fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusRepoData, outStyle.Path(cfg.RepoPath), outStyle.Bool(rep.RepoExists))))
 	if rep.Running != nil {
-		fmt.Fprintln(out, tr.T(i18n.KeyStatusAgyRunning, rep.Running.FormatReason(tr)))
+		fmt.Fprintln(out, outStyle.StatusLine(tr.T(i18n.KeyStatusAgyRunning, rep.Running.FormatReason(tr)), outStyle.BoldYellow))
 	} else {
-		fmt.Fprintln(out, tr.T(i18n.KeyStatusAgyClosed))
+		fmt.Fprintln(out, outStyle.StatusLine(tr.T(i18n.KeyStatusAgyClosed), outStyle.BoldGreen))
 	}
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, tr.T(i18n.KeyStatusSummary, rep.LocalCount, rep.RepoCount, rep.SyncedCount))
+	fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusSummary, rep.LocalCount, rep.RepoCount, rep.SyncedCount)))
 	if c := rep.Customizations; c != nil {
-		mcpState := tr.T(i18n.KeyStatusDisabled)
+		mcpState := outStyle.Dim(tr.T(i18n.KeyStatusDisabled))
 		if c.MCPEnabled {
-			mcpState = tr.T(i18n.KeyStatusEnabled)
+			mcpState = outStyle.BoldGreen(tr.T(i18n.KeyStatusEnabled))
 		}
-		fmt.Fprintln(out, tr.T(i18n.KeyStatusCustomizations,
-			len(c.LocalRules), len(c.RepoRules), len(c.LocalSkills), len(c.RepoSkills), c.PluginsCount, mcpState))
+		fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusCustomizations,
+			len(c.LocalRules), len(c.RepoRules), len(c.LocalSkills), len(c.RepoSkills), c.PluginsCount, mcpState)))
 		if c.PendingPushFiles > 0 || c.PendingPullFiles > 0 {
-			fmt.Fprintln(out, tr.T(i18n.KeyStatusCustPending, c.PendingPushFiles, c.PendingPullFiles))
+			fmt.Fprintln(out, outStyle.Yellow(tr.T(i18n.KeyStatusCustPending, c.PendingPushFiles, c.PendingPullFiles)))
 		}
 	}
 	if rep.PendingPruneConvs > 0 || rep.PendingPruneProjects > 0 || rep.PendingPruneSkills > 0 || rep.PendingPruneFiles > 0 {
-		fmt.Fprintln(out, tr.T(i18n.KeyStatusPendingPrunes,
-			rep.PendingPruneConvs, rep.PendingPruneProjects, rep.PendingPruneSkills, rep.PendingPruneFiles))
+		fmt.Fprintln(out, outStyle.BoldRed(tr.T(i18n.KeyStatusPendingPrunes,
+			rep.PendingPruneConvs, rep.PendingPruneProjects, rep.PendingPruneSkills, rep.PendingPruneFiles)))
 	}
 
-	printBriefList(out, tr.T(i18n.KeyStatusOnlyLocal), rep.OnlyLocal, tr)
-	printBriefList(out, tr.T(i18n.KeyStatusOnlyRepo), rep.OnlyRepo, tr)
-	printBriefList(out, tr.T(i18n.KeyStatusLocalNewer), rep.LocalNewer, tr)
-	printBriefList(out, tr.T(i18n.KeyStatusRepoNewer), rep.RepoNewer, tr)
+	printBriefList(out, tr.T(i18n.KeyStatusOnlyLocal), rep.OnlyLocal, tr, outStyle, outStyle.BoldGreen)
+	printBriefList(out, tr.T(i18n.KeyStatusOnlyRepo), rep.OnlyRepo, tr, outStyle, outStyle.BoldCyan)
+	printBriefList(out, tr.T(i18n.KeyStatusLocalNewer), rep.LocalNewer, tr, outStyle, outStyle.BoldYellow)
+	printBriefList(out, tr.T(i18n.KeyStatusRepoNewer), rep.RepoNewer, tr, outStyle, outStyle.BoldMagenta)
 
 	if len(rep.UnmappedURIs) > 0 {
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, tr.T(i18n.KeyStatusUnmappedURIs))
+		fmt.Fprintln(out, outStyle.WarnLine(tr.T(i18n.KeyStatusUnmappedURIs)))
 		for _, u := range rep.UnmappedURIs {
-			fmt.Fprintf(out, "  - %s\n", u)
+			fmt.Fprintf(out, "  %s %s\n", outStyle.Yellow("-"), outStyle.Cyan(u))
 		}
 	}
 	return 0
 }
 
-func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var only, msg *string
 	var dryRun, noGitPush, includeThinking, force, prune *bool
-	_, opts, tr, done, code := parseSubFlags("push", i18n.KeyPushUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("push", i18n.KeyPushUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		only = fs.StringP("only", "o", "", tr.T(i18n.KeyPushFlagOnly))
 		dryRun = fs.BoolP("dry-run", "p", false, tr.T(i18n.KeyPushFlagDryRun))
 		prune = fs.BoolP("prune", "P", false, tr.T(i18n.KeyPushFlagPrune))
@@ -712,14 +871,14 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 
 	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 
 	eng := syncer.NewEngine(cfg)
 	eng.Translator = tr
 	eng.Out = out
-	eng.Err = errOut
+	eng.Err = errStyle.WrapWarnWriter(errOut)
 
 	rep, err := eng.Push(syncer.PushOptions{
 		OnlyUUID:        *only,
@@ -731,21 +890,21 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 		CommitMessage:   *msg,
 	})
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyPushErr, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyPushErr, err)))
 		if errors.Is(err, gitrepo.ErrGitCommitFailed) {
-			fmt.Fprintln(errOut, tr.T(i18n.KeyPushGitCommitHint))
+			fmt.Fprintln(errOut, errStyle.Yellow(tr.T(i18n.KeyPushGitCommitHint)))
 		}
 		return 1
 	}
 
 	prefix := ""
 	if *dryRun {
-		prefix = "[DRY-RUN] "
+		prefix = outStyle.DryRunTag() + " "
 	}
-	fmt.Fprintln(out, tr.T(i18n.KeyPushCompleted, prefix, len(rep.Exported), len(rep.SkippedUnchanged), rep.ProjectsExported))
+	fmt.Fprintln(out, prefix+outStyle.BoldGreen(tr.T(i18n.KeyPushCompleted, "", len(rep.Exported), len(rep.SkippedUnchanged), rep.ProjectsExported)))
 	if c := rep.Customizations; c != nil {
-		fmt.Fprintln(out, tr.T(i18n.KeyPushCustomizations,
-			prefix, c.RulesExported, c.SkillFilesExported, c.PluginsManifestUpdated, c.MCPExported))
+		fmt.Fprintln(out, prefix+outStyle.LabelLine(tr.T(i18n.KeyPushCustomizations,
+			"", c.RulesExported, c.SkillFilesExported, outStyle.Bool(c.PluginsManifestUpdated), outStyle.Bool(c.MCPExported))))
 	}
 	if rep.PrunedTotal() > 0 {
 		prunedSkills, prunedFiles := 0, 0
@@ -753,40 +912,40 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 			prunedSkills = len(c.PrunedSkills)
 			prunedFiles = len(c.PrunedFiles)
 		}
-		fmt.Fprintln(out, tr.T(i18n.KeyPushPruned,
-			prefix, len(rep.PrunedConversations), len(rep.PrunedProjects), prunedSkills, prunedFiles))
+		fmt.Fprintln(out, prefix+outStyle.BoldRed(tr.T(i18n.KeyPushPruned,
+			"", len(rep.PrunedConversations), len(rep.PrunedProjects), prunedSkills, prunedFiles)))
 		for _, id := range rep.PrunedConversations {
-			fmt.Fprintf(out, "  - [conv] %s\n", id)
+			fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldRed("-"), outStyle.Tag("conv", outStyle.BoldRed), outStyle.ID(id))
 		}
 		for _, id := range rep.PrunedProjects {
-			fmt.Fprintf(out, "  - [project] %s\n", id)
+			fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldRed("-"), outStyle.Tag("project", outStyle.BoldRed), outStyle.ID(id))
 		}
 		if c := rep.Customizations; c != nil {
 			for _, s := range c.PrunedSkills {
-				fmt.Fprintf(out, "  - [skill] %s\n", s)
+				fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldRed("-"), outStyle.Tag("skill", outStyle.BoldRed), outStyle.Red(s))
 			}
 			for _, f := range c.PrunedFiles {
-				fmt.Fprintf(out, "  - [file] %s\n", f)
+				fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldRed("-"), outStyle.Tag("file", outStyle.BoldRed), outStyle.Red(f))
 			}
 		}
 	}
 	if !*dryRun {
-		fmt.Fprintln(out, tr.T(i18n.KeyPushGitStatus, rep.Committed, rep.Pushed))
+		fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyPushGitStatus, outStyle.Bool(rep.Committed), outStyle.Bool(rep.Pushed))))
 	}
 	if len(rep.UnmappedURIs) > 0 {
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, tr.T(i18n.KeyPushUnmappedURIs))
+		fmt.Fprintln(out, outStyle.WarnLine(tr.T(i18n.KeyPushUnmappedURIs)))
 		for _, u := range rep.UnmappedURIs {
-			fmt.Fprintf(out, "  - %s\n", u)
+			fmt.Fprintf(out, "  %s %s\n", outStyle.Yellow("-"), outStyle.Cyan(u))
 		}
 	}
 	return 0
 }
 
-func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var only *string
 	var dryRun, noBackup, forceOverwrite, refreshHubCache, prune *bool
-	_, opts, tr, done, code := parseSubFlags("pull", i18n.KeyPullUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("pull", i18n.KeyPullUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		only = fs.StringP("only", "o", "", tr.T(i18n.KeyPullFlagOnly))
 		dryRun = fs.BoolP("dry-run", "p", false, tr.T(i18n.KeyPullFlagDryRun))
 		prune = fs.BoolP("prune", "P", false, tr.T(i18n.KeyPullFlagPrune))
@@ -800,14 +959,14 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 
 	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 
 	eng := syncer.NewEngine(cfg)
 	eng.Translator = tr
 	eng.Out = out
-	eng.Err = errOut
+	eng.Err = errStyle.WrapWarnWriter(errOut)
 
 	rep, err := eng.Pull(syncer.PullOptions{
 		OnlyUUID:        *only,
@@ -818,18 +977,18 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 		Prune:           *prune,
 	})
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyPullErr, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyPullErr, err)))
 		return 1
 	}
 
 	prefix := ""
 	if *dryRun {
-		prefix = "[DRY-RUN] "
+		prefix = outStyle.DryRunTag() + " "
 	}
 	if rep.BackupPath != "" {
-		fmt.Fprintln(out, tr.T(i18n.KeyPullBackupCreated, rep.BackupPath))
+		fmt.Fprintln(out, outStyle.StyleBeforeColon(tr.T(i18n.KeyPullBackupCreated, outStyle.Path(rep.BackupPath)), outStyle.BoldGreen))
 	}
-	fmt.Fprintln(out, tr.T(i18n.KeyPullSummary, prefix, rep.ImportedCount, rep.UpdatedCount, rep.SkippedCount))
+	fmt.Fprintln(out, prefix+outStyle.BoldGreen(tr.T(i18n.KeyPullSummary, "", rep.ImportedCount, rep.UpdatedCount, rep.SkippedCount)))
 
 	custPruned := 0
 	if rep.Customizations != nil {
@@ -844,37 +1003,41 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 		}
 	}
 	if rep.PrunedCount > 0 || projPruned > 0 || custPruned > 0 {
-		fmt.Fprintln(out, tr.T(i18n.KeyPullPruned, prefix, rep.PrunedCount, projPruned, custPruned))
+		fmt.Fprintln(out, prefix+outStyle.BoldRed(tr.T(i18n.KeyPullPruned, "", rep.PrunedCount, projPruned, custPruned)))
 	}
 
 	if rep.ProjectPlan != nil {
 		if len(rep.ProjectPlan.NewProjects) > 0 {
-			fmt.Fprintln(out, tr.T(i18n.KeyPullNewProjects, prefix, len(rep.ProjectPlan.NewProjects)))
+			fmt.Fprintln(out, prefix+outStyle.BoldGreen(tr.T(i18n.KeyPullNewProjects, "", len(rep.ProjectPlan.NewProjects))))
 			for _, p := range rep.ProjectPlan.NewProjects {
-				fmt.Fprintf(out, "  + %s (%s)\n", p.Name, p.ID)
+				fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldGreen("+"), outStyle.Bold(p.Name), outStyle.Dim("("+p.ID+")"))
 			}
 		}
 		if len(rep.ProjectPlan.Deduplicated) > 0 {
-			fmt.Fprintln(out, tr.T(i18n.KeyPullDedupProjects, prefix, len(rep.ProjectPlan.Deduplicated)))
+			fmt.Fprintln(out, prefix+outStyle.BoldCyan(tr.T(i18n.KeyPullDedupProjects, "", len(rep.ProjectPlan.Deduplicated))))
 			for _, d := range rep.ProjectPlan.Deduplicated {
-				fmt.Fprintf(out, "  ~ %s: %s -> %s\n", d.Name, d.RemoteID, d.LocalID)
+				fmt.Fprintf(out, "  %s %s: %s %s %s\n",
+					outStyle.BoldCyan("~"), outStyle.Bold(d.Name), outStyle.Dim(d.RemoteID), outStyle.Dim("->"), outStyle.Cyan(d.LocalID))
 			}
 		}
 		if len(rep.ProjectPlan.RenamedProjects) > 0 {
-			fmt.Fprintln(out, tr.T(i18n.KeyPullRenamedProjects, prefix, len(rep.ProjectPlan.RenamedProjects)))
+			fmt.Fprintln(out, prefix+outStyle.BoldCyan(tr.T(i18n.KeyPullRenamedProjects, "", len(rep.ProjectPlan.RenamedProjects))))
 			for _, r := range rep.ProjectPlan.RenamedProjects {
-				fmt.Fprintf(out, "  ~ %s -> %s (%s)\n", r.OldName, r.NewName, r.ID)
+				fmt.Fprintf(out, "  %s %s %s %s %s\n",
+					outStyle.BoldCyan("~"), outStyle.Dim(r.OldName), outStyle.Dim("->"), outStyle.Bold(r.NewName), outStyle.Dim("("+r.ID+")"))
 			}
 		}
 		if len(rep.ProjectPlan.PrunedProjects) > 0 {
 			if projPruned > 0 {
-				fmt.Fprintln(out, tr.T(i18n.KeyPullPrunedProjects, prefix, projPruned))
+				fmt.Fprintln(out, prefix+outStyle.BoldRed(tr.T(i18n.KeyPullPrunedProjects, "", projPruned)))
 			}
 			for _, p := range rep.ProjectPlan.PrunedProjects {
 				if p.SkippedLocalNewer {
-					fmt.Fprintf(out, "  [skip_local_newer] %s (%s) — %s\n", p.Name, p.ID, tr.T(i18n.KeyProjReasonLocalNewer))
+					fmt.Fprintf(out, "  %s %s %s %s %s\n",
+						outStyle.ActionTag("skip_local_newer"), outStyle.Bold(p.Name), outStyle.Dim("("+p.ID+")"),
+						outStyle.Dim("—"), outStyle.Yellow(tr.T(i18n.KeyProjReasonLocalNewer)))
 				} else {
-					fmt.Fprintf(out, "  - %s (%s)\n", p.Name, p.ID)
+					fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldRed("-"), outStyle.Red(p.Name), outStyle.Dim("("+p.ID+")"))
 				}
 			}
 		}
@@ -884,44 +1047,47 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 		if act.Action == syncer.PullSkipUnchanged {
 			continue
 		}
-		title := act.Title
-		if title == "" {
-			title = tr.T(i18n.KeyCLIUntitled)
+		styledTitle := outStyle.Bold(act.Title)
+		if act.Title == "" {
+			styledTitle = outStyle.Dim(tr.T(i18n.KeyCLIUntitled))
 		}
-		fmt.Fprintf(out, "  [%s] %s — %s (%s)\n", act.Action, act.ConversationID, title, act.Reason)
+		fmt.Fprintf(out, "  %s %s %s %s %s\n",
+			outStyle.ActionTag(string(act.Action)), outStyle.ID(act.ConversationID),
+			outStyle.Dim("—"), styledTitle, outStyle.Dim("("+act.Reason+")"))
 	}
 
 	if c := rep.Customizations; c != nil && (c.ImportedCount > 0 || c.UpdatedCount > 0 || c.PrunedCount > 0 || len(c.Actions) > 0) {
 		if c.PrunedCount > 0 {
-			fmt.Fprintln(out, tr.T(i18n.KeyPullCustomizationsPruned, prefix, c.ImportedCount, c.UpdatedCount, c.PrunedCount, c.SkippedCount))
+			fmt.Fprintln(out, prefix+outStyle.BoldYellow(tr.T(i18n.KeyPullCustomizationsPruned, "", c.ImportedCount, c.UpdatedCount, c.PrunedCount, c.SkippedCount)))
 		} else {
-			fmt.Fprintln(out, tr.T(i18n.KeyPullCustomizations, prefix, c.ImportedCount, c.UpdatedCount, c.SkippedCount))
+			fmt.Fprintln(out, prefix+outStyle.BoldCyan(tr.T(i18n.KeyPullCustomizations, "", c.ImportedCount, c.UpdatedCount, c.SkippedCount)))
 		}
 		for _, act := range c.Actions {
 			if act.Action == customizations.ActionSkipUnchanged {
 				continue
 			}
-			fmt.Fprintf(out, "  [%s:%s] %s (%s)\n", act.Category, act.Action, act.RelPath, act.Reason)
+			fmt.Fprintf(out, "  %s %s %s\n",
+				outStyle.CustActionTag(act.Category, string(act.Action)), outStyle.Bold(act.RelPath), outStyle.Dim("("+act.Reason+")"))
 		}
 	}
 
 	if rep.HubCacheRefreshed {
-		fmt.Fprintln(out, tr.T(i18n.KeyPullHubCacheRefreshed))
+		fmt.Fprintln(out, outStyle.Info(tr.T(i18n.KeyPullHubCacheRefreshed)))
 	}
 	if len(rep.UnmappedURIs) > 0 {
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, tr.T(i18n.KeyPullUnmappedURIs))
+		fmt.Fprintln(out, outStyle.WarnLine(tr.T(i18n.KeyPullUnmappedURIs)))
 		for _, u := range rep.UnmappedURIs {
-			fmt.Fprintf(out, "  - %s\n", u)
+			fmt.Fprintf(out, "  %s %s\n", outStyle.Yellow("-"), outStyle.Cyan(u))
 		}
 	}
 	return 0
 }
 
-func cmdExportMD(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+func cmdExportMD(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var outDir, only *string
 	var includeThinking *bool
-	_, opts, tr, done, code := parseSubFlags("export-md", i18n.KeyExportUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("export-md", i18n.KeyExportUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		outDir = fs.StringP("out", "d", "./agysync-markdown-export", tr.T(i18n.KeyExportFlagOut))
 		only = fs.StringP("only", "o", "", tr.T(i18n.KeyExportFlagOnly))
 		includeThinking = fs.BoolP("include-thinking", "t", false, tr.T(i18n.KeyExportFlagIncThinking))
@@ -947,27 +1113,27 @@ func cmdExportMD(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n
 		}
 	}
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 
 	eng := syncer.NewEngine(cfg)
 	eng.Translator = tr
 	eng.Out = out
-	eng.Err = errOut
+	eng.Err = errStyle.WrapWarnWriter(errOut)
 
 	paths, err := eng.ExportMarkdownOnly(*outDir, *only, *includeThinking)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyExportErr, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyExportErr, err)))
 		return 1
 	}
-	fmt.Fprintln(out, tr.T(i18n.KeyExportDone, len(paths), *outDir))
+	fmt.Fprintln(out, outStyle.BoldGreen(tr.T(i18n.KeyExportDone, len(paths), outStyle.Path(*outDir))))
 	return 0
 }
 
-func cmdRestoreBackup(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
+func cmdRestoreBackup(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var keepCreated *bool
-	fs, opts, tr, done, code := parseSubFlags("restore-backup", i18n.KeyBackupUsageHeader, opts, args, tr, errOut, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+	fs, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("restore-backup", i18n.KeyBackupUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		keepCreated = fs.BoolP("keep-created", "k", false, tr.T(i18n.KeyBackupFlagKeepCreated))
 	})
 	if done {
@@ -976,7 +1142,7 @@ func cmdRestoreBackup(opts globalOpts, args []string, out, errOut io.Writer, tr 
 
 	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
 	if err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
 		return 1
 	}
 
@@ -984,23 +1150,27 @@ func cmdRestoreBackup(opts globalOpts, args []string, out, errOut io.Writer, tr 
 	if len(pos) == 0 || pos[0] == "list" {
 		list, err := safety.ListBackups(cfg.BackupDir)
 		if err != nil {
-			fmt.Fprintln(errOut, tr.T(i18n.KeyBackupErrList, err))
+			fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyBackupErrList, err)))
 			return 1
 		}
 		if len(list) == 0 {
-			fmt.Fprintln(out, tr.T(i18n.KeyBackupNoneFound, cfg.BackupDir))
+			fmt.Fprintln(out, outStyle.Yellow(tr.T(i18n.KeyBackupNoneFound, outStyle.Path(cfg.BackupDir))))
 			return 0
 		}
-		fmt.Fprintln(out, tr.T(i18n.KeyBackupAvailable, cfg.BackupDir))
+		fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyBackupAvailable, outStyle.Path(cfg.BackupDir))))
 		for _, b := range list {
-			fmt.Fprintln(out, tr.T(i18n.KeyBackupItem, b.Timestamp, b.CreatedAt.Format("2006-01-02 15:04:05 UTC"), b.FileCount))
+			item := tr.T(i18n.KeyBackupItem, outStyle.BoldGreen(b.Timestamp), b.CreatedAt.Format("2006-01-02 15:04:05 UTC"), b.FileCount)
+			if strings.HasPrefix(item, "  - ") {
+				item = "  " + outStyle.Green("-") + " " + item[4:]
+			}
+			fmt.Fprintln(out, item)
 		}
 		return 0
 	}
 
 	info, err := safety.CheckAntigravityRunning(cfg.AntigravityDir)
 	if err == nil && info != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyBackupErrAgyRunning, info.FormatReason(tr)))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyBackupErrAgyRunning, info.FormatReason(tr))))
 		return 1
 	}
 
@@ -1009,7 +1179,7 @@ func cmdRestoreBackup(opts globalOpts, args []string, out, errOut io.Writer, tr 
 	if target == "latest" {
 		list, err := safety.ListBackups(cfg.BackupDir)
 		if err != nil || len(list) == 0 {
-			fmt.Fprintln(errOut, tr.T(i18n.KeyBackupErrNoneToRest))
+			fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyBackupErrNoneToRest)))
 			return 1
 		}
 		backupPath = list[0].Path
@@ -1018,25 +1188,29 @@ func cmdRestoreBackup(opts globalOpts, args []string, out, errOut io.Writer, tr 
 	}
 
 	if err := safety.RestoreBackup(backupPath, !*keepCreated); err != nil {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyBackupErrRestore, backupPath, err))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyBackupErrRestore, backupPath, err)))
 		return 1
 	}
-	fmt.Fprintln(out, tr.T(i18n.KeyBackupRestored, backupPath))
+	fmt.Fprintln(out, outStyle.BoldGreen(tr.T(i18n.KeyBackupRestored, outStyle.Path(backupPath))))
 	return 0
 }
 
-func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	_, opts, tr, done, code := parseSubFlags("doctor", i18n.KeyDoctorUsageHeader, opts, args, tr, errOut, nil)
+func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style, colorMode ui.Mode) int {
+	_, opts, tr, outStyle, errStyle, colorMode, done, code := parseSubFlags("doctor", i18n.KeyDoctorUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, nil)
 	if done {
 		return code
 	}
 
 	hasError := false
-	okf := func(key i18n.Key, a ...any) { fmt.Fprintln(out, tr.T(i18n.KeyDoctorTagOK)+tr.T(key, a...)) }
-	warnf := func(key i18n.Key, a ...any) { fmt.Fprintln(out, tr.T(i18n.KeyDoctorTagWarn)+tr.T(key, a...)) }
+	okf := func(key i18n.Key, a ...any) {
+		fmt.Fprintln(out, outStyle.Badge(tr.T(i18n.KeyDoctorTagOK), outStyle.BoldGreen)+tr.T(key, a...))
+	}
+	warnf := func(key i18n.Key, a ...any) {
+		fmt.Fprintln(out, outStyle.Badge(tr.T(i18n.KeyDoctorTagWarn), outStyle.BoldYellow)+outStyle.Yellow(tr.T(key, a...)))
+	}
 	errf := func(key i18n.Key, a ...any) {
 		hasError = true
-		fmt.Fprintln(out, tr.T(i18n.KeyDoctorTagError)+tr.T(key, a...))
+		fmt.Fprintln(out, outStyle.Badge(tr.T(i18n.KeyDoctorTagError), outStyle.BoldRed)+outStyle.Red(tr.T(key, a...)))
 	}
 
 	if gitVer, err := gitrepo.CheckGitInstalled(); err != nil {
@@ -1054,6 +1228,11 @@ func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	if strings.TrimSpace(cfg.Language) != "" {
 		if _, ok := i18n.Normalize(cfg.Language); !ok {
 			warnf(i18n.KeyDoctorLangInvalid, cfg.Language, tr.Locale())
+		}
+	}
+	if strings.TrimSpace(cfg.Color) != "" {
+		if _, ok := ui.NormalizeMode(cfg.Color); !ok {
+			warnf(i18n.KeyDoctorColorInvalid, cfg.Color, colorMode)
 		}
 	}
 
@@ -1159,21 +1338,21 @@ func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	return 0
 }
 
-func cmdMan(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator) int {
-	fs, _, tr, done, code := parseSubFlags("man", i18n.KeyManUsageHeader, opts, args, tr, errOut, nil)
+func cmdMan(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, errStyle *ui.Style) int {
+	fs, _, tr, _, errStyle, _, done, code := parseSubFlags("man", i18n.KeyManUsageHeader, opts, args, tr, out, errOut, ui.New(false), errStyle, nil)
 	if done {
 		return code
 	}
 	if len(fs.Args()) != 0 {
-		fmt.Fprintln(errOut, tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyManArgsErr)))
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyManArgsErr))))
 		return 2
 	}
 	fmt.Fprint(out, manpages.ForLocale(string(tr.Locale())))
 	return 0
 }
 
-func promptLine(r *bufio.Reader, out io.Writer, label, fallback string) string {
-	fmt.Fprintf(out, "%s: ", label)
+func promptLine(r *bufio.Reader, out io.Writer, label, fallback string, st *ui.Style) string {
+	fmt.Fprintf(out, "%s: ", st.Prompt(label))
 	line, err := r.ReadString('\n')
 	if err != nil && len(line) == 0 {
 		return fallback
@@ -1190,27 +1369,32 @@ func isAffirmative(s string) bool {
 	return s == "s" || s == "si" || s == "sí" || s == "y" || s == "yes"
 }
 
-func printRoots(w io.Writer, roots map[string]string) {
+func printRoots(w io.Writer, roots map[string]string, st *ui.Style) {
 	keys := make([]string, 0, len(roots))
 	for k := range roots {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		fmt.Fprintf(w, "  - %-14s => %s\n", k, roots[k])
+		padded := fmt.Sprintf("%-14s", k)
+		fmt.Fprintf(w, "  %s %s %s %s\n", st.Green("-"), st.Cyan(padded), st.Dim("=>"), st.Path(roots[k]))
 	}
 }
 
-func printBriefList(w io.Writer, heading string, items []syncer.ConvBrief, tr *i18n.Translator) {
+func printBriefList(w io.Writer, heading string, items []syncer.ConvBrief, tr *i18n.Translator, st *ui.Style, headingFn func(string) string) {
 	if len(items) == 0 {
 		return
 	}
-	fmt.Fprintf(w, "\n%s (%d):\n", heading, len(items))
+	if headingFn == nil {
+		headingFn = st.BoldCyan
+	}
+	fmt.Fprintf(w, "\n%s\n", headingFn(fmt.Sprintf("%s (%d):", heading, len(items))))
 	for _, it := range items {
-		title := it.Title
-		if title == "" {
-			title = tr.T(i18n.KeyCLIUntitled)
+		styledTitle := st.Bold(it.Title)
+		if it.Title == "" {
+			styledTitle = st.Dim(tr.T(i18n.KeyCLIUntitled))
 		}
-		fmt.Fprintf(w, "  - %s  %s (%s)\n", it.ID, title, tr.T(i18n.KeyStatusSteps, it.StepCount))
+		fmt.Fprintf(w, "  %s %s  %s %s\n",
+			headingFn("-"), st.Cyan(it.ID), styledTitle, st.Dim("("+tr.T(i18n.KeyStatusSteps, it.StepCount)+")"))
 	}
 }
