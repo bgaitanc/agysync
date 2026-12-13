@@ -206,7 +206,7 @@ On Windows:
 ### 4. Run a controlled test on Machine B
 1. Preview the pull first without changing anything:
    ```powershell
-   agysync.exe pull --dry-run
+   agysync.exe pull --pretend
    ```
    Confirm that your local Windows chats show up as skipped (`skip_local_newer` / `skip_unchanged`), shared projects show up as deduplicated, and Machine A's chats show up as `import`.
 2. Import **just one test conversation** (using the first 8 characters of its UUID):
@@ -268,8 +268,8 @@ agysync pull
   Takes consistent snapshots (`VACUUM INTO`), translates paths and protobufs, updates `archive/*.md`, exports projects, and runs `git commit` + `git push`. Automatically skips unchanged conversations.
   Flags:
   - `-o, --only <uuid>`: process only one conversation (accepts full UUID or unique prefix).
-  - `-p, --dry-run`: preview what would be exported without writing anything.
-  - `-P, --prune`: remove locally deleted conversations, archived `.md` files, projects, skills, global rules, and opt-in `mcp_config.json` from the sync repository and record tombstones in `deletions.json` (previewable with `--dry-run`; incompatible with `--only`).
+  - `-p, --pretend`: preview what would be exported without writing anything.
+  - `-P, --prune`: remove locally deleted conversations, archived `.md` files, projects, skills, global rules, and opt-in `mcp_config.json` from the sync repository and record tombstones in `deletions.json` (previewable with `--pretend`; incompatible with `--only`).
   - `-G, --no-git-push`: create a local commit in `repo_path` without running `git push`.
   - `-t, --include-thinking`: include `<details>` reasoning blocks in exported `.md` files.
   - `-f, --force`: re-export even when timestamps and step counts have not changed.
@@ -279,7 +279,7 @@ agysync pull
   Additively imports new or newer conversations (including title/annotation renames and existing project name updates while preserving local permissions and paths). **Fails immediately if Antigravity is running.** Creates an automatic `pre-sync` backup before writing.
   Flags:
   - `-o, --only <uuid>`: import only one conversation.
-  - `-p, --dry-run`: show exactly what would be imported, renamed, deduplicated, or pruned without touching `~/.gemini/`.
+  - `-p, --pretend`: show exactly what would be imported, renamed, deduplicated, or pruned without touching `~/.gemini/`.
   - `-P, --prune`: propagate deletions recorded in `deletions.json` to this machine without touching unpushed local items or newer local edits, with full `pre-sync` backup recovery via `restore-backup` (incompatible with `--only`).
   - `-B, --no-backup`: skip creating the automatic `pre-sync` backup.
   - `-f, --force-overwrite`: overwrite even if the local version has a newer `last_modified_time`.

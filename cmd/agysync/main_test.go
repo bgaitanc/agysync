@@ -95,25 +95,25 @@ func TestCLIShortFlagsAndBundling(t *testing.T) {
 		t.Fatalf("status -c -l=en failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
-	// push bundled short flags (-pP dry-run+prune, -ftG, -pPm "msg", -pPc <cfg>, -pPo <uuid>)
+	// push bundled short flags (-pP pretend+prune, -ftG, -pPm "msg", -pPc <cfg>, -pPo <uuid>)
 	out.Reset()
 	errOut.Reset()
 	code = run([]string{"push", "-pP", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
-	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Push completed:") {
+	if code != 0 || !strings.Contains(out.String(), "[PRETEND] Push completed:") {
 		t.Fatalf("push -pP failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
 	out.Reset()
 	errOut.Reset()
 	code = run([]string{"push", "-pPm", "-commit", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
-	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Push completed:") {
+	if code != 0 || !strings.Contains(out.String(), "[PRETEND] Push completed:") {
 		t.Fatalf("push -pPm -commit (value starting with -c) failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
 	out.Reset()
 	errOut.Reset()
 	code = run([]string{"push", "-ftGp", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
-	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Push completed:") {
+	if code != 0 || !strings.Contains(out.String(), "[PRETEND] Push completed:") {
 		t.Fatalf("push -ftGp failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
@@ -136,14 +136,14 @@ func TestCLIShortFlagsAndBundling(t *testing.T) {
 	out.Reset()
 	errOut.Reset()
 	code = run([]string{"pull", "-pPr", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
-	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Pull summary:") {
+	if code != 0 || !strings.Contains(out.String(), "[PRETEND] Pull summary:") {
 		t.Fatalf("pull -pPr failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
 	out.Reset()
 	errOut.Reset()
 	code = run([]string{"pull", "-pBf", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut)
-	if code != 0 || !strings.Contains(out.String(), "[DRY-RUN] Pull summary:") {
+	if code != 0 || !strings.Contains(out.String(), "[PRETEND] Pull summary:") {
 		t.Fatalf("pull -pBf failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
@@ -189,7 +189,7 @@ func TestCLIShortFlagsAndBundling(t *testing.T) {
 	out.Reset()
 	errOut.Reset()
 	code = run([]string{"push", "-h", "-l", "en"}, strings.NewReader(""), &out, &errOut)
-	if code != 0 || !strings.Contains(errOut.String(), "Show what would be exported") || !strings.Contains(errOut.String(), "-p, --dry-run") || !strings.Contains(errOut.String(), "-P, --prune") {
+	if code != 0 || !strings.Contains(errOut.String(), "Show what would be exported") || !strings.Contains(errOut.String(), "-p, --pretend") || !strings.Contains(errOut.String(), "-P, --prune") {
 		t.Fatalf("push -h -l en help mismatch: code=%d err=%q", code, errOut.String())
 	}
 
@@ -638,8 +638,22 @@ func TestCLIPushPullPruneRejectsOnlyAndPrintsHelp(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%s --help code = %d", sub, code)
 		}
-		if !strings.Contains(errOut.String(), "-p, --dry-run") || !strings.Contains(errOut.String(), "-P, --prune") {
-			t.Fatalf("%s --help missing -p/--dry-run or -P/--prune flag in %q", sub, errOut.String())
+		if !strings.Contains(errOut.String(), "-p, --pretend") || !strings.Contains(errOut.String(), "-P, --prune") {
+			t.Fatalf("%s --help missing -p/--pretend or -P/--prune flag in %q", sub, errOut.String())
+		}
+
+		out.Reset()
+		errOut.Reset()
+		code = run([]string{sub, "--pretend", "--config", cfgPath, "--lang", "en"}, strings.NewReader(""), &out, &errOut)
+		if code != 0 || !strings.Contains(out.String(), "[PRETEND]") {
+			t.Fatalf("%s --pretend failed: code=%d out=%q err=%q", sub, code, out.String(), errOut.String())
+		}
+
+		out.Reset()
+		errOut.Reset()
+		code = run([]string{sub, "--dry-run", "--config", cfgPath}, strings.NewReader(""), &out, &errOut)
+		if code != 2 {
+			t.Fatalf("%s --dry-run should return exit code 2 (removed flag), got %d (out=%q err=%q)", sub, code, out.String(), errOut.String())
 		}
 	}
 }
@@ -725,8 +739,8 @@ func TestCLIColorFlagsEnvAndConfig(t *testing.T) {
 		{"--help"},
 		{"version"},
 		{"status", "--config", cfgPath},
-		{"push", "--dry-run", "--config", cfgPath},
-		{"pull", "--dry-run", "--config", cfgPath},
+		{"push", "--pretend", "--config", cfgPath},
+		{"pull", "--pretend", "--config", cfgPath},
 		{"doctor", "--config", cfgPath},
 		{"config", "list", "--config", cfgPath},
 	} {
@@ -746,8 +760,8 @@ func TestCLIColorFlagsEnvAndConfig(t *testing.T) {
 		{"--help"},
 		{"version"},
 		{"status", "--config", cfgPath},
-		{"push", "--dry-run", "--config", cfgPath},
-		{"pull", "--dry-run", "--config", cfgPath},
+		{"push", "--pretend", "--config", cfgPath},
+		{"pull", "--pretend", "--config", cfgPath},
 		{"doctor", "--config", cfgPath},
 		{"config", "list", "--config", cfgPath},
 	}

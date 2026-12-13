@@ -182,9 +182,9 @@ func (s *Style) Badge(paddedTag string, colorFn func(string) string) string {
 	return paddedTag
 }
 
-// DryRunTag returns the Portage pretend/dry-run tag `[DRY-RUN]`.
-func (s *Style) DryRunTag() string {
-	return s.Tag("DRY-RUN", s.BoldMagenta)
+// PretendTag returns the Portage pretend tag `[PRETEND]`.
+func (s *Style) PretendTag() string {
+	return s.Tag("PRETEND", s.BoldMagenta)
 }
 
 func (s *Style) actionColorFn(action string) func(string) string {

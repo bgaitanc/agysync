@@ -174,7 +174,7 @@ func TestProjectRenameSyncAndTimestampProtection(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(repoProjects, "000-old-id.json"), oldRepoBytes, 0o644)
 
 	// Windows has shared-id-2 at t2 (newer than t1), win-id-1 at t0 (older than t1).
-	plan, err := MergeProjectsWithOptions(repoProjects, winProjects, winMapper, MergeOptions{DryRun: false})
+	plan, err := MergeProjectsWithOptions(repoProjects, winProjects, winMapper, MergeOptions{Pretend: false})
 	if err != nil {
 		t.Fatalf("MergeProjectsWithOptions failed: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestProjectPruneAndZombieProtection(t *testing.T) {
 	// Now Windows runs pull --prune: win-shared (deduplicated by folder key!) is pruned,
 	// while win-unpushed and linux-keep stay intact!
 	plan, err := MergeProjectsWithOptions(repoProjects, winProjects, winMapper, MergeOptions{
-		DryRun:     false,
+		Pretend:    false,
 		Prune:      true,
 		Tombstones: tombs,
 	})
@@ -311,7 +311,7 @@ func TestProjectPruneAndZombieProtection(t *testing.T) {
 	future := time.Now().UTC().Add(5 * time.Minute)
 	writeProj(winProjects, "win-recreated.json", "linux-shared", "Recreated Local", "file:///C:/Users/brian/Source/shared", future)
 	plan2, err := MergeProjectsWithOptions(repoProjects, winProjects, winMapper, MergeOptions{
-		DryRun:     false,
+		Pretend:    false,
 		Prune:      true,
 		Tombstones: tombs,
 	})

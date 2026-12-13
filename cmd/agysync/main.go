@@ -855,10 +855,10 @@ func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 
 func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var only, msg *string
-	var dryRun, noGitPush, includeThinking, force, prune *bool
+	var pretend, noGitPush, includeThinking, force, prune *bool
 	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("push", i18n.KeyPushUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		only = fs.StringP("only", "o", "", tr.T(i18n.KeyPushFlagOnly))
-		dryRun = fs.BoolP("dry-run", "p", false, tr.T(i18n.KeyPushFlagDryRun))
+		pretend = fs.BoolP("pretend", "p", false, tr.T(i18n.KeyPushFlagPretend))
 		prune = fs.BoolP("prune", "P", false, tr.T(i18n.KeyPushFlagPrune))
 		noGitPush = fs.BoolP("no-git-push", "G", false, tr.T(i18n.KeyPushFlagNoGitPush))
 		includeThinking = fs.BoolP("include-thinking", "t", false, tr.T(i18n.KeyPushFlagIncThinking))
@@ -882,7 +882,7 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 
 	rep, err := eng.Push(syncer.PushOptions{
 		OnlyUUID:        *only,
-		DryRun:          *dryRun,
+		Pretend:         *pretend,
 		NoGitPush:       *noGitPush,
 		IncludeThinking: *includeThinking,
 		Force:           *force,
@@ -898,8 +898,8 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 	}
 
 	prefix := ""
-	if *dryRun {
-		prefix = outStyle.DryRunTag() + " "
+	if *pretend {
+		prefix = outStyle.PretendTag() + " "
 	}
 	fmt.Fprintln(out, prefix+outStyle.BoldGreen(tr.T(i18n.KeyPushCompleted, "", len(rep.Exported), len(rep.SkippedUnchanged), rep.ProjectsExported)))
 	if c := rep.Customizations; c != nil {
@@ -929,7 +929,7 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 			}
 		}
 	}
-	if !*dryRun {
+	if !*pretend {
 		fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyPushGitStatus, outStyle.Bool(rep.Committed), outStyle.Bool(rep.Pushed))))
 	}
 	if len(rep.UnmappedURIs) > 0 {
@@ -944,10 +944,10 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 
 func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var only *string
-	var dryRun, noBackup, forceOverwrite, refreshHubCache, prune *bool
+	var pretend, noBackup, forceOverwrite, refreshHubCache, prune *bool
 	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("pull", i18n.KeyPullUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		only = fs.StringP("only", "o", "", tr.T(i18n.KeyPullFlagOnly))
-		dryRun = fs.BoolP("dry-run", "p", false, tr.T(i18n.KeyPullFlagDryRun))
+		pretend = fs.BoolP("pretend", "p", false, tr.T(i18n.KeyPullFlagPretend))
 		prune = fs.BoolP("prune", "P", false, tr.T(i18n.KeyPullFlagPrune))
 		noBackup = fs.BoolP("no-backup", "B", false, tr.T(i18n.KeyPullFlagNoBackup))
 		forceOverwrite = fs.BoolP("force-overwrite", "f", false, tr.T(i18n.KeyPullFlagForceOver))
@@ -970,7 +970,7 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 
 	rep, err := eng.Pull(syncer.PullOptions{
 		OnlyUUID:        *only,
-		DryRun:          *dryRun,
+		Pretend:         *pretend,
 		NoBackup:        *noBackup,
 		ForceOverwrite:  *forceOverwrite,
 		RefreshHubCache: *refreshHubCache,
@@ -982,8 +982,8 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 	}
 
 	prefix := ""
-	if *dryRun {
-		prefix = outStyle.DryRunTag() + " "
+	if *pretend {
+		prefix = outStyle.PretendTag() + " "
 	}
 	if rep.BackupPath != "" {
 		fmt.Fprintln(out, outStyle.StyleBeforeColon(tr.T(i18n.KeyPullBackupCreated, outStyle.Path(rep.BackupPath)), outStyle.BoldGreen))

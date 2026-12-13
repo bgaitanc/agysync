@@ -98,7 +98,7 @@ func Load(repoPath string) (*Store, []byte, error) {
 	return s, raw, nil
 }
 
-// Clone returns a deep copy of the Store for dry-run safety.
+// Clone returns a deep copy of the Store for pretend safety.
 func (s *Store) Clone() *Store {
 	if s == nil {
 		return New()

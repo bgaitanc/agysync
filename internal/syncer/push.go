@@ -21,7 +21,7 @@ import (
 // PushOptions configures an export + Git push run.
 type PushOptions struct {
 	OnlyUUID        string
-	DryRun          bool
+	Pretend          bool
 	NoGitPush       bool
 	IncludeThinking bool
 	Force           bool
@@ -105,7 +105,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 
 	report := &PushReport{}
 
-	if !opts.DryRun && !opts.SkipGit {
+	if !opts.Pretend && !opts.SkipGit {
 		if err := gitrepo.EnsureRepo(e.Cfg.RepoPath, e.Cfg.RemoteURL, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
@@ -119,7 +119,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		return nil, err
 	}
 	workTombs := tombs
-	if opts.DryRun {
+	if opts.Pretend {
 		workTombs = tombs.Clone()
 	}
 
@@ -173,7 +173,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 			continue
 		}
 
-		if opts.DryRun {
+		if opts.Pretend {
 			report.Exported = append(report.Exported, cid)
 			continue
 		}
@@ -267,7 +267,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 				continue
 			}
 			report.PrunedConversations = append(report.PrunedConversations, cid)
-			if !opts.DryRun {
+			if !opts.Pretend {
 				title := ""
 				if rc := repoMap[cid]; rc != nil && rc.summary != nil {
 					title = rc.summary.Title
@@ -288,7 +288,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	}
 
 	if strings.TrimSpace(opts.OnlyUUID) == "" {
-		custRes, err := customizations.Push(e.customizationOptions(false, opts.Prune, opts.Force, workTombs), opts.DryRun, e.Err)
+		custRes, err := customizations.Push(e.customizationOptions(false, opts.Prune, opts.Force, workTombs), opts.Pretend, e.Err)
 		if err != nil {
 			return nil, fmt.Errorf("export customizations: %w", err)
 		}
@@ -303,7 +303,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 			MachineName: e.Cfg.MachineName,
 			Prune:       opts.Prune,
 			Force:       opts.Force,
-			DryRun:      opts.DryRun,
+			Pretend:      opts.Pretend,
 			Tombstones:  workTombs,
 		},
 	)
@@ -313,7 +313,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	report.ProjectsExported = projRes.Exported
 	report.PrunedProjects = projRes.Pruned
 
-	if !opts.DryRun {
+	if !opts.Pretend {
 		tombChanged, err := workTombs.SaveIfChanged(e.Cfg.RepoPath, origTombBytes)
 		if err != nil {
 			return nil, err

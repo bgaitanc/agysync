@@ -206,7 +206,7 @@ En Windows:
 ### 4. Haz una prueba controlada en el Equipo B
 1. Simula primero el `pull` sin modificar nada:
    ```powershell
-   agysync.exe pull --dry-run
+   agysync.exe pull --pretend
    ```
    Verifica que tus chats de Windows aparezcan como omitidos (`skip_local_newer` / `skip_unchanged`), los proyectos compartidos como deduplicados y los chats del Equipo A como `import`.
 2. Importa **una sola conversación de prueba** (usando los primeros 8 caracteres de su UUID):
@@ -268,8 +268,8 @@ agysync pull
   Toma snapshots consistentes (`VACUUM INTO`), traduce rutas y protobufs, actualiza `archive/*.md`, exporta proyectos y hace `git commit` + `git push`. Omite automáticamente las conversaciones sin cambios.
   Flags:
   - `-o, --only <uuid>`: procesa solo una conversación (acepta UUID completo o prefijo único).
-  - `-p, --dry-run`: muestra qué se exportaría sin escribir nada.
-  - `-P, --prune`: elimina del repositorio de sincronización conversaciones, archivos `.md` archivados, proyectos, skills, reglas globales y `mcp_config.json` (si está habilitado) borrados localmente, y registra tombstones en `deletions.json` (se puede previsualizar con `--dry-run`; incompatible con `--only`).
+  - `-p, --pretend`: muestra qué se exportaría sin escribir nada.
+  - `-P, --prune`: elimina del repositorio de sincronización conversaciones, archivos `.md` archivados, proyectos, skills, reglas globales y `mcp_config.json` (si está habilitado) borrados localmente, y registra tombstones en `deletions.json` (se puede previsualizar con `--pretend`; incompatible con `--only`).
   - `-G, --no-git-push`: hace commit local en `repo_path` sin ejecutar `git push`.
   - `-t, --include-thinking`: incluye bloques `<details>` con el razonamiento en los `.md`.
   - `-f, --force`: re-exporta aunque no hayan cambiado la fecha ni el número de pasos.
@@ -279,7 +279,7 @@ agysync pull
   Importa de forma aditiva conversaciones nuevas o más recientes (incluyendo renombres de título/anotación y cambios de nombre en proyectos existentes, preservando permisos y rutas locales). **Falla inmediatamente si Antigravity está en ejecución.** Crea un respaldo `pre-sync` automático antes de escribir.
   Flags:
   - `-o, --only <uuid>`: importa solo una conversación.
-  - `-p, --dry-run`: muestra exactamente qué se importaría, renombraría, deduplicaría o eliminaría sin tocar `~/.gemini/`.
+  - `-p, --pretend`: muestra exactamente qué se importaría, renombraría, deduplicaría o eliminaría sin tocar `~/.gemini/`.
   - `-P, --prune`: propaga a este equipo las eliminaciones registradas en `deletions.json` sin tocar elementos locales no subidos ni ediciones locales más recientes, con recuperación completa mediante respaldo `pre-sync` vía `restore-backup` (incompatible con `--only`).
   - `-B, --no-backup`: omite el respaldo automático `pre-sync`.
   - `-f, --force-overwrite`: sobreescribe aunque la versión local tenga un `last_modified_time` más reciente.

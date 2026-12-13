@@ -161,14 +161,14 @@ conversaciones sin cambios.
 .BR \-o ", " \-\-only " " \fIuuid\fR
 Procesa solo una conversación (acepta UUID completo o prefijo único).
 .TP
-.BR \-p ", " \-\-dry\-run
+.BR \-p ", " \-\-pretend
 Muestra qué se exportaría o podaría sin escribir nada.
 .TP
 .BR \-P ", " \-\-prune
 Elimina del repositorio de sincronización conversaciones, archivos \fB.md\fR
 archivados, proyectos, skills, reglas globales y \fBmcp_config.json\fR (si está
 habilitado) borrados localmente, registrando tombstones en \fBdeletions.json\fR.
-Previsualizable con \fB\-\-dry\-run\fR; incompatible con \fB\-\-only\fR.
+Previsualizable con \fB\-\-pretend\fR; incompatible con \fB\-\-only\fR.
 .TP
 .BR \-G ", " \-\-no\-git\-push
 Crea un commit local en \fBrepo_path\fR sin ejecutar \fBgit push\fR.
@@ -196,7 +196,7 @@ inmediatamente si Antigravity está en ejecución. Crea un respaldo automático
 .BR \-o ", " \-\-only " " \fIuuid\fR
 Importa solo una conversación (UUID completo o prefijo único).
 .TP
-.BR \-p ", " \-\-dry\-run
+.BR \-p ", " \-\-pretend
 Muestra qué se importaría, renombraría, deduplicaría o podaría sin modificar
 archivos locales.
 .TP
@@ -384,7 +384,7 @@ agysync push
 Previsualizar e importar en otro equipo (con Antigravity cerrado):
 .PP
 .EX
-agysync pull \-\-dry\-run
+agysync pull \-\-pretend
 agysync pull
 .EE
 .PP
@@ -393,7 +393,7 @@ Consultar o modificar ajustes y podar elementos borrados con seguridad:
 .EX
 agysync config list
 agysync config set language es
-agysync push \-\-prune \-\-dry\-run
+agysync push \-\-prune \-\-pretend
 .EE
 .PP
 Ver la página de manual embebida en inglés o español:

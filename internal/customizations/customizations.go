@@ -151,7 +151,7 @@ type PluginsManifest struct {
 
 // Push exports enabled local rules, skills, optional mcp_config.json, and plugins-installed.json
 // to <RepoDir>/customizations/ without deleting skills belonging to other machines unless Prune is set.
-func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
+func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 	res := &PushResult{}
 	custDir := filepath.Join(opts.RepoDir, customizationsDirName)
 	now := time.Now().UTC()
@@ -167,7 +167,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 			if !fileExists(src) {
 				if opts.Prune && fileExists(dst) {
 					res.PrunedFiles = append(res.PrunedFiles, relKey)
-					if !dryRun {
+					if !pretend {
 						if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
 							return nil, err
 						}
@@ -182,7 +182,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 				}
 				continue
 			}
-			changed, oversized, err := syncFileToRepo(src, dst, relKey, opts, &meta, dryRun, errOut)
+			changed, oversized, err := syncFileToRepo(src, dst, relKey, opts, &meta, pretend, errOut)
 			if err != nil {
 				return nil, err
 			}
@@ -204,7 +204,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 				skillsJSON,
 				repoSkillsJSON,
 				"skills/skills.json",
-				opts, &meta, dryRun, errOut,
+				opts, &meta, pretend, errOut,
 			)
 			if err != nil {
 				return nil, err
@@ -217,7 +217,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 		} else if opts.Prune && fileExists(repoSkillsJSON) {
 			relKey := "skills/skills.json"
 			res.PrunedFiles = append(res.PrunedFiles, relKey)
-			if !dryRun {
+			if !pretend {
 				if err := os.Remove(repoSkillsJSON); err != nil && !os.IsNotExist(err) {
 					return nil, err
 				}
@@ -250,7 +250,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 						if !opts.ForcePush && !tomb.DeletedAt.IsZero() && !newest.After(tomb.DeletedAt) {
 							continue
 						}
-						if !dryRun {
+						if !pretend {
 							delete(opts.Tombstones.Skills, skillName)
 						}
 					}
@@ -281,7 +281,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 					relKey := "skills/" + skillName + "/" + relSlash
 					keep[relSlash] = struct{}{}
 
-					changed, oversized, err := syncFileToRepo(p, filepath.Join(dstSkill, rel), relKey, opts, &meta, dryRun, errOut)
+					changed, oversized, err := syncFileToRepo(p, filepath.Join(dstSkill, rel), relKey, opts, &meta, pretend, errOut)
 					if err != nil {
 						return err
 					}
@@ -297,11 +297,11 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 				}
 
 				if dirExists(dstSkill) {
-					staleKeys := pruneStaleSkillFiles(dstSkill, skillName, keep, &meta, dryRun)
+					staleKeys := pruneStaleSkillFiles(dstSkill, skillName, keep, &meta, pretend)
 					if opts.Prune {
 						for _, rk := range staleKeys {
 							res.PrunedFiles = append(res.PrunedFiles, rk)
-							if !dryRun && opts.Tombstones != nil {
+							if !pretend && opts.Tombstones != nil {
 								opts.Tombstones.Customizations[rk] = tombstones.FileEntry{
 									DeletedAt: now,
 									Machine:   opts.MachineName,
@@ -325,7 +325,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 						continue
 					}
 					res.PrunedSkills = append(res.PrunedSkills, skillName)
-					if !dryRun {
+					if !pretend {
 						if err := os.RemoveAll(filepath.Join(repoSkillsDir, skillName)); err != nil {
 							return nil, err
 						}
@@ -360,7 +360,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 				mcpSrc,
 				mcpDst,
 				"mcp_config.json",
-				opts, &meta, dryRun, errOut,
+				opts, &meta, pretend, errOut,
 			)
 			if err != nil {
 				return nil, err
@@ -372,7 +372,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 			}
 		} else if opts.Prune && fileExists(mcpDst) {
 			res.PrunedFiles = append(res.PrunedFiles, "mcp_config.json")
-			if !dryRun {
+			if !pretend {
 				if err := os.Remove(mcpDst); err != nil && !os.IsNotExist(err) {
 					return nil, err
 				}
@@ -391,14 +391,14 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 	sort.Strings(res.PrunedFiles)
 
 	if opts.IncludePluginsManifest && opts.ConfigDir != "" {
-		updated, err := updatePluginsManifest(opts.ConfigDir, filepath.Join(custDir, pluginsFileName), opts.MachineName, dryRun)
+		updated, err := updatePluginsManifest(opts.ConfigDir, filepath.Join(custDir, pluginsFileName), opts.MachineName, pretend)
 		if err != nil {
 			return nil, err
 		}
 		res.PluginsManifestUpdated = updated
 	}
 
-	if !dryRun {
+	if !pretend {
 		newMetaBytes, err := marshalPretty(meta)
 		if err != nil {
 			return nil, err
@@ -416,7 +416,7 @@ func Push(opts Options, dryRun bool, errOut io.Writer) (*PushResult, error) {
 // Pull additively imports rules, skills, and (if enabled) mcp_config.json from <RepoDir>/customizations/
 // into local directories, preserving newer local files unless ForceOverwrite is true, and optionally
 // pruning tombstoned skills/files when opts.Prune is true.
-func Pull(opts Options, dryRun bool) (*PullResult, error) {
+func Pull(opts Options, pretend bool) (*PullResult, error) {
 	res := &PullResult{}
 	custDir := filepath.Join(opts.RepoDir, customizationsDirName)
 
@@ -454,7 +454,7 @@ func Pull(opts Options, dryRun bool) (*PullResult, error) {
 				continue
 			}
 
-			if dryRun {
+			if pretend {
 				continue
 			}
 
@@ -526,7 +526,7 @@ func Pull(opts Options, dryRun bool) (*PullResult, error) {
 				})
 				res.PrunedCount++
 				prunedSkills[skillName] = true
-				if !dryRun {
+				if !pretend {
 					if err := os.RemoveAll(localSkill); err != nil {
 						return nil, fmt.Errorf("remove pruned skill %q: %w", localSkill, err)
 					}
@@ -575,7 +575,7 @@ func Pull(opts Options, dryRun bool) (*PullResult, error) {
 					Reason:    opts.tr().T(i18n.KeyCustReasonPruned),
 				})
 				res.PrunedCount++
-				if !dryRun {
+				if !pretend {
 					if err := os.Remove(localPath); err != nil && !os.IsNotExist(err) {
 						return nil, fmt.Errorf("remove pruned customization %q: %w", localPath, err)
 					}
@@ -734,7 +734,7 @@ func collectPullCandidates(custDir string, opts Options) []pullCandidate {
 	return out
 }
 
-func syncFileToRepo(src, dst, relKey string, opts Options, meta *MetadataStore, dryRun bool, errOut io.Writer) (changed bool, oversized bool, err error) {
+func syncFileToRepo(src, dst, relKey string, opts Options, meta *MetadataStore, pretend bool, errOut io.Writer) (changed bool, oversized bool, err error) {
 	info, err := os.Stat(src)
 	if err != nil {
 		return false, false, err
@@ -745,7 +745,7 @@ func syncFileToRepo(src, dst, relKey string, opts Options, meta *MetadataStore, 
 			if !opts.ForcePush && !tomb.DeletedAt.IsZero() && !info.ModTime().UTC().After(tomb.DeletedAt) {
 				return false, false, nil
 			}
-			if !dryRun {
+			if !pretend {
 				delete(opts.Tombstones.Customizations, relKey)
 			}
 		}
@@ -768,7 +768,7 @@ func syncFileToRepo(src, dst, relKey string, opts Options, meta *MetadataStore, 
 		return false, false, nil
 	}
 
-	if !dryRun {
+	if !pretend {
 		if err := atomicWriteBytes(dst, srcData, 0o644); err != nil {
 			return false, false, err
 		}
@@ -781,7 +781,7 @@ func syncFileToRepo(src, dst, relKey string, opts Options, meta *MetadataStore, 
 	return true, false, nil
 }
 
-func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, meta *MetadataStore, dryRun bool) []string {
+func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, meta *MetadataStore, pretend bool) []string {
 	var staleKeys []string
 	var dirs []string
 	_ = filepath.WalkDir(dstSkill, func(p string, d os.DirEntry, err error) error {
@@ -800,7 +800,7 @@ func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, 
 		if _, ok := keep[relSlash]; !ok {
 			relKey := "skills/" + skillName + "/" + relSlash
 			staleKeys = append(staleKeys, relKey)
-			if !dryRun {
+			if !pretend {
 				if os.Remove(p) == nil {
 					delete(meta.Files, relKey)
 				}
@@ -808,7 +808,7 @@ func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, 
 		}
 		return nil
 	})
-	if !dryRun {
+	if !pretend {
 		for i := len(dirs) - 1; i >= 0; i-- {
 			_ = os.Remove(dirs[i])
 		}
@@ -999,7 +999,7 @@ func collectLocalPlugins(configDir string) ([]PluginEntry, error) {
 	return list, nil
 }
 
-func updatePluginsManifest(configDir, manifestPath, machineName string, dryRun bool) (bool, error) {
+func updatePluginsManifest(configDir, manifestPath, machineName string, pretend bool) (bool, error) {
 	entries, err := collectLocalPlugins(configDir)
 	if err != nil {
 		return false, err
@@ -1033,7 +1033,7 @@ func updatePluginsManifest(configDir, manifestPath, machineName string, dryRun b
 	if bytes.Equal(origBytes, newBytes) {
 		return false, nil
 	}
-	if !dryRun {
+	if !pretend {
 		if err := atomicWriteBytes(manifestPath, newBytes, 0o644); err != nil {
 			return false, err
 		}

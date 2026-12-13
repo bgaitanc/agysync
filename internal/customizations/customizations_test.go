@@ -161,18 +161,18 @@ func TestPushPullMultiMachineSkillsRulesPluginsAndMCP(t *testing.T) {
 	// Verify local newer GEMINI.md protection when Windows edits locally after pull.
 	tNewer := tNew.Add(time.Hour)
 	mustWrite(filepath.Join(winGem, "GEMINI.md"), "# Even Newer Local Windows Edit\n", tNewer)
-	wDry, err := Pull(winOpts, true)
+	wPretend, err := Pull(winOpts, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	foundSkip := false
-	for _, a := range wDry.Actions {
+	for _, a := range wPretend.Actions {
 		if a.RelPath == "rules/GEMINI.md" && a.Action == ActionSkipLocalNewer {
 			foundSkip = true
 		}
 	}
 	if !foundSkip {
-		t.Fatalf("expected rules/GEMINI.md to be skip_local_newer, got %+v", wDry.Actions)
+		t.Fatalf("expected rules/GEMINI.md to be skip_local_newer, got %+v", wPretend.Actions)
 	}
 }
 
@@ -291,19 +291,19 @@ func TestCustomizationsPruneAndZombieProtection(t *testing.T) {
 	_ = os.Remove(filepath.Join(aCfg, "skills", "skill-keep", "scripts", "extra.txt"))
 	_ = os.Remove(filepath.Join(aCfg, "mcp_config.json"))
 
-	// Dry-run push --prune on A should not mutate repo or tombstones.
-	aPruneDry := aOpts
-	aPruneDry.Prune = true
-	aPruneDry.Tombstones = tombs.Clone()
-	dryRes, err := Push(aPruneDry, true, nil)
+	// Pretend push --prune on A should not mutate repo or tombstones.
+	aPrunePretend := aOpts
+	aPrunePretend.Prune = true
+	aPrunePretend.Tombstones = tombs.Clone()
+	pretendRes, err := Push(aPrunePretend, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dryRes.PrunedSkills) != 1 || len(dryRes.PrunedFiles) != 4 {
-		t.Fatalf("unexpected dry-run prune result: %+v", dryRes)
+	if len(pretendRes.PrunedSkills) != 1 || len(pretendRes.PrunedFiles) != 4 {
+		t.Fatalf("unexpected pretend prune result: %+v", pretendRes)
 	}
 	if _, err := os.Stat(filepath.Join(repoDir, "customizations", "skills", "skill-drop", "SKILL.md")); err != nil {
-		t.Fatalf("dry-run push --prune should not delete repo skill")
+		t.Fatalf("pretend push --prune should not delete repo skill")
 	}
 
 	// Real push --prune on A.

@@ -323,19 +323,19 @@ func TestE2EGentooWindowsSyncProtocol(t *testing.T) {
 		t.Fatalf("unexpected Windows Push report: %+v", pRep2)
 	}
 
-	// Step 3: Windows Pull --dry-run -> must report 2 imports, 2 skips, 1 project deduplicated, WITHOUT writing anything.
-	dryRep, err := windows.engine.Pull(PullOptions{DryRun: true})
+	// Step 3: Windows Pull --pretend -> must report 2 imports, 2 skips, 1 project deduplicated, WITHOUT writing anything.
+	pretendRep, err := windows.engine.Pull(PullOptions{Pretend: true})
 	if err != nil {
-		t.Fatalf("Windows DryRun Pull failed: %v", err)
+		t.Fatalf("Windows Pretend Pull failed: %v", err)
 	}
-	if dryRep.ImportedCount != 2 || dryRep.SkippedCount != 2 {
-		t.Fatalf("DryRun counts: imported=%d skipped=%d, want 2/2", dryRep.ImportedCount, dryRep.SkippedCount)
+	if pretendRep.ImportedCount != 2 || pretendRep.SkippedCount != 2 {
+		t.Fatalf("Pretend counts: imported=%d skipped=%d, want 2/2", pretendRep.ImportedCount, pretendRep.SkippedCount)
 	}
-	if dryRep.ProjectPlan.IDRemap["proj-linux-a"] != "proj-win-a" {
-		t.Fatalf("DryRun did not deduplicate proj-linux-a -> proj-win-a: %+v", dryRep.ProjectPlan.IDRemap)
+	if pretendRep.ProjectPlan.IDRemap["proj-linux-a"] != "proj-win-a" {
+		t.Fatalf("Pretend did not deduplicate proj-linux-a -> proj-win-a: %+v", pretendRep.ProjectPlan.IDRemap)
 	}
 	if _, err := os.Stat(filepath.Join(windows.agyDir, "conversations", g1+".db")); !os.IsNotExist(err) {
-		t.Fatalf("DryRun modified local filesystem!")
+		t.Fatalf("Pretend modified local filesystem!")
 	}
 
 	// Step 4: Controlled test pull --only <g1-prefix> on Windows.
@@ -670,16 +670,16 @@ func TestE2ERenameAndTombstonePruneWithRestore(t *testing.T) {
 	_ = os.Remove(filepath.Join(linux.engine.Cfg.GeminiDir, "GEMINI.md"))
 	_ = os.Remove(filepath.Join(linux.cfgDir, "mcp_config.json"))
 
-	// 5. Dry-run push --prune on Linux must not mutate repo.
-	dryPushPrune, err := linux.engine.Push(PushOptions{DryRun: true, Prune: true})
+	// 5. Pretend push --prune on Linux must not mutate repo.
+	pretendPushPrune, err := linux.engine.Push(PushOptions{Pretend: true, Prune: true})
 	if err != nil {
-		t.Fatalf("dry-run push --prune: %v", err)
+		t.Fatalf("pretend push --prune: %v", err)
 	}
-	if len(dryPushPrune.PrunedConversations) != 1 || len(dryPushPrune.PrunedProjects) != 1 || dryPushPrune.Customizations == nil || len(dryPushPrune.Customizations.PrunedSkills) != 1 || len(dryPushPrune.Customizations.PrunedFiles) != 3 {
-		t.Fatalf("unexpected dry-run push --prune report: %+v cust=%+v", dryPushPrune, dryPushPrune.Customizations)
+	if len(pretendPushPrune.PrunedConversations) != 1 || len(pretendPushPrune.PrunedProjects) != 1 || pretendPushPrune.Customizations == nil || len(pretendPushPrune.Customizations.PrunedSkills) != 1 || len(pretendPushPrune.Customizations.PrunedFiles) != 3 {
+		t.Fatalf("unexpected pretend push --prune report: %+v cust=%+v", pretendPushPrune, pretendPushPrune.Customizations)
 	}
 	if _, err := os.Stat(filepath.Join(linux.repoDir, "conversations", cDrop, "summary.json")); err != nil {
-		t.Fatalf("dry-run push --prune deleted repo conversation!")
+		t.Fatalf("pretend push --prune deleted repo conversation!")
 	}
 
 	// 6. Real push --prune on Linux.
@@ -742,16 +742,16 @@ func TestE2ERenameAndTombstonePruneWithRestore(t *testing.T) {
 			st.PendingPruneConvs, st.PendingPruneProjects, st.PendingPruneSkills, st.PendingPruneFiles)
 	}
 
-	// 10. Dry-run pull --prune on Windows must not delete anything on disk.
-	winDryPrune, err := win.engine.Pull(PullOptions{DryRun: true, Prune: true})
+	// 10. Pretend pull --prune on Windows must not delete anything on disk.
+	winPretendPrune, err := win.engine.Pull(PullOptions{Pretend: true, Prune: true})
 	if err != nil {
-		t.Fatalf("win dry-run pull --prune: %v", err)
+		t.Fatalf("win pretend pull --prune: %v", err)
 	}
-	if winDryPrune.PrunedCount != 1 || len(winDryPrune.ProjectPlan.PrunedProjects) != 1 || winDryPrune.Customizations.PrunedCount != 4 {
-		t.Fatalf("unexpected dry-run pull --prune: %+v", winDryPrune)
+	if winPretendPrune.PrunedCount != 1 || len(winPretendPrune.ProjectPlan.PrunedProjects) != 1 || winPretendPrune.Customizations.PrunedCount != 4 {
+		t.Fatalf("unexpected pretend pull --prune: %+v", winPretendPrune)
 	}
 	if _, err := os.Stat(filepath.Join(win.agyDir, "conversations", cDrop+".db")); err != nil {
-		t.Fatalf("dry-run pull --prune mutated disk")
+		t.Fatalf("pretend pull --prune mutated disk")
 	}
 
 	// 11. Real pull --prune on Windows.

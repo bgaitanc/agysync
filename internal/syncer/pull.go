@@ -32,7 +32,7 @@ func (e *AntigravityRunningError) Unwrap() error { return ErrAntigravityRunning 
 // PullOptions configures an import from the data repository into local Antigravity dirs.
 type PullOptions struct {
 	OnlyUUID        string
-	DryRun          bool
+	Pretend         bool
 	NoBackup        bool
 	ForceOverwrite  bool
 	RefreshHubCache bool
@@ -51,7 +51,7 @@ const (
 	PullSkipUnchanged  PullActionKind = "skip_unchanged"
 )
 
-// PullConvAction describes the action taken (or planned in --dry-run) for a conversation.
+// PullConvAction describes the action taken (or planned in --pretend) for a conversation.
 type PullConvAction struct {
 	ConversationID string
 	Title          string
@@ -94,7 +94,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 
 	report := &PullReport{}
 
-	if !opts.DryRun && e.RunningChecker != nil {
+	if !opts.Pretend && e.RunningChecker != nil {
 		info, err := e.RunningChecker(e.Cfg.AntigravityDir)
 		if err != nil {
 			return nil, fmt.Errorf(e.tr().T(i18n.KeySyncVerifyProcessErr), err)
@@ -132,7 +132,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	repoProjectsDir := filepath.Join(e.Cfg.RepoPath, "projects")
 	localProjectsDir := filepath.Join(e.Cfg.ConfigDir, "projects")
 	projPlan, err := projects.MergeProjectsWithOptions(repoProjectsDir, localProjectsDir, e.Mapper, projects.MergeOptions{
-		DryRun:         true,
+		Pretend:        true,
 		ForceOverwrite: opts.ForceOverwrite,
 		Prune:          opts.Prune,
 		Tombstones:     tombs,
@@ -246,7 +246,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		custNeedsWrite = custPlan != nil && (custPlan.ImportedCount > 0 || custPlan.UpdatedCount > 0 || custPlan.PrunedCount > 0)
 	}
 
-	if opts.DryRun {
+	if opts.Pretend {
 		report.UnmappedURIs = e.Mapper.Unmapped()
 		return report, nil
 	}
@@ -281,7 +281,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 
 	// 1. Apply project changes (new projects, renames, deduplicated IDRemap, and prunes).
 	appliedProjPlan, err := projects.MergeProjectsWithOptions(repoProjectsDir, localProjectsDir, e.Mapper, projects.MergeOptions{
-		DryRun:         false,
+		Pretend:        false,
 		ForceOverwrite: opts.ForceOverwrite,
 		Prune:          opts.Prune,
 		Tombstones:     tombs,

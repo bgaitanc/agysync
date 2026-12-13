@@ -96,7 +96,7 @@ const (
 	// push command
 	KeyPushUsageHeader       Key = "push.usage_header"
 	KeyPushFlagOnly          Key = "push.flag.only"
-	KeyPushFlagDryRun        Key = "push.flag.dry_run"
+	KeyPushFlagPretend       Key = "push.flag.pretend"
 	KeyPushFlagNoGitPush     Key = "push.flag.no_git_push"
 	KeyPushFlagIncThinking   Key = "push.flag.include_thinking"
 	KeyPushFlagForce         Key = "push.flag.force"
@@ -113,7 +113,7 @@ const (
 	// pull command
 	KeyPullUsageHeader       Key = "pull.usage_header"
 	KeyPullFlagOnly          Key = "pull.flag.only"
-	KeyPullFlagDryRun        Key = "pull.flag.dry_run"
+	KeyPullFlagPretend       Key = "pull.flag.pretend"
 	KeyPullFlagNoBackup      Key = "pull.flag.no_backup"
 	KeyPullFlagForceOver     Key = "pull.flag.force_overwrite"
 	KeyPullFlagRefreshHub    Key = "pull.flag.refresh_hub_cache"

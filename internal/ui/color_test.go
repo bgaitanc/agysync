@@ -113,7 +113,7 @@ func TestStyleHelpersAndRoundTrip(t *testing.T) {
 		{"BoldGreen", func(s *Style) string { return s.BoldGreen("hi") }, "hi"},
 		{"BoolTrue", func(s *Style) string { return s.Bool(true) }, "true"},
 		{"BoolFalse", func(s *Style) string { return s.Bool(false) }, "false"},
-		{"DryRunTag", func(s *Style) string { return s.DryRunTag() }, "[DRY-RUN]"},
+		{"PretendTag", func(s *Style) string { return s.PretendTag() }, "[PRETEND]"},
 		{"Badge", func(s *Style) string { return s.Badge("[OK]     ", s.BoldGreen) }, "[OK]     "},
 		{"ActionImport", func(s *Style) string { return s.ActionTag("import") }, "[import]"},
 		{"ActionUpdate", func(s *Style) string { return s.ActionTag("update") }, "[update]"},

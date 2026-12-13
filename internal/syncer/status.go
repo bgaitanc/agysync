@@ -161,7 +161,7 @@ func (e *Engine) Status() (*StatusReport, error) {
 			filepath.Join(e.Cfg.RepoPath, "projects"),
 			filepath.Join(e.Cfg.ConfigDir, "projects"),
 			e.Mapper,
-			projects.MergeOptions{DryRun: true, Prune: true, Tombstones: tombs},
+			projects.MergeOptions{Pretend: true, Prune: true, Tombstones: tombs},
 		); pErr == nil {
 			for _, p := range projPlan.PrunedProjects {
 				if !p.SkippedLocalNewer {

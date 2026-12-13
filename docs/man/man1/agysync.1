@@ -159,14 +159,14 @@ update \fBarchive/*.md\fR, export projects and global customizations, and run
 .BR \-o ", " \-\-only " " \fIuuid\fR
 Process only one conversation (accepts a full UUID or unique prefix).
 .TP
-.BR \-p ", " \-\-dry\-run
+.BR \-p ", " \-\-pretend
 Preview what would be exported or pruned without writing anything.
 .TP
 .BR \-P ", " \-\-prune
 Remove locally deleted conversations, archived \fB.md\fR files, projects,
 skills, global rules, and opt\-in \fBmcp_config.json\fR from the sync repository
 and record tombstones in \fBdeletions.json\fR.
-Previewable with \fB\-\-dry\-run\fR; incompatible with \fB\-\-only\fR.
+Previewable with \fB\-\-pretend\fR; incompatible with \fB\-\-only\fR.
 .TP
 .BR \-G ", " \-\-no\-git\-push
 Create a local commit in \fBrepo_path\fR without running \fBgit push\fR.
@@ -191,7 +191,7 @@ automatic \fBpre\-sync\fR backup before writing.
 .BR \-o ", " \-\-only " " \fIuuid\fR
 Import only one conversation (full UUID or unique prefix).
 .TP
-.BR \-p ", " \-\-dry\-run
+.BR \-p ", " \-\-pretend
 Show what would be imported, renamed, deduplicated, or pruned without modifying
 local files.
 .TP
@@ -375,7 +375,7 @@ agysync push
 Preview and import on another machine (with Antigravity closed):
 .PP
 .EX
-agysync pull \-\-dry\-run
+agysync pull \-\-pretend
 agysync pull
 .EE
 .PP
@@ -384,7 +384,7 @@ Inspect or modify settings and prune deleted items safely:
 .EX
 agysync config list
 agysync config set language es
-agysync push \-\-prune \-\-dry\-run
+agysync push \-\-prune \-\-pretend
 .EE
 .PP
 View the embedded manual page in English or Spanish:

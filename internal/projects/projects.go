@@ -63,7 +63,7 @@ type ProjectPruneAction struct {
 	SkippedLocalNewer bool
 }
 
-// ProjectMergePlan holds the outcome (or dry-run plan) of merging repo projects into local config.
+// ProjectMergePlan holds the outcome (or pretend plan) of merging repo projects into local config.
 type ProjectMergePlan struct {
 	IDRemap         map[string]string // remote project_id -> local project_id (for deduplicated projects)
 	LocalNames      map[string]string // project_id -> human-readable project name
@@ -79,7 +79,7 @@ type ExportOptions struct {
 	MachineName string
 	Prune       bool
 	Force       bool
-	DryRun      bool
+	Pretend     bool
 	Tombstones  *tombstones.Store
 }
 
@@ -91,7 +91,7 @@ type ExportResult struct {
 
 // MergeOptions configures merging repository projects into the local config directory.
 type MergeOptions struct {
-	DryRun         bool
+	Pretend        bool
 	ForceOverwrite bool
 	Prune          bool
 	Tombstones     *tombstones.Store
@@ -188,7 +188,7 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 				if !opts.Force && !latestDeletedAt.IsZero() && !localMTime.After(latestDeletedAt) {
 					continue
 				}
-				if !opts.DryRun {
+				if !opts.Pretend {
 					for _, tid := range matchedTombIDs {
 						delete(opts.Tombstones.Projects, tid)
 					}
@@ -206,7 +206,7 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 		sum := sha256Hex(outBytes)
 		dst := filepath.Join(repoProjectsDir, ent.Name())
 		if existing, err := os.ReadFile(dst); err != nil || !bytes.Equal(existing, outBytes) {
-			if !opts.DryRun {
+			if !opts.Pretend {
 				if err := os.MkdirAll(repoProjectsDir, 0o755); err != nil {
 					return res, fmt.Errorf("create repo projects dir %q: %w", repoProjectsDir, err)
 				}
@@ -221,7 +221,7 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 				}
 			}
 			res.Exported++
-		} else if !opts.DryRun {
+		} else if !opts.Pretend {
 			if _, ok := meta.Projects[id]; !ok {
 				meta.Projects[id] = ProjectMeta{
 					Name:      stringField(doc, "name"),
@@ -265,7 +265,7 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 				}
 
 				res.Pruned = append(res.Pruned, remoteID)
-				if !opts.DryRun {
+				if !opts.Pretend {
 					if opts.Tombstones != nil {
 						opts.Tombstones.Projects[remoteID] = tombstones.ProjectEntry{
 							DeletedAt:  now,
@@ -285,7 +285,7 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 		}
 	}
 
-	if !opts.DryRun && (len(meta.Projects) > 0 || len(origMetaBytes) > 0) {
+	if !opts.Pretend && (len(meta.Projects) > 0 || len(origMetaBytes) > 0) {
 		newMetaBytes, err := marshalMetadata(meta)
 		if err != nil {
 			return res, err
@@ -305,8 +305,8 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 
 // MergeProjects compares projects stored in repoProjectsDir against localProjectsDir.
 // Projects whose translated folderUri set matches an existing local project are deduplicated via IDRemap.
-func MergeProjects(repoProjectsDir, localProjectsDir string, mapper *pathmap.Mapper, dryRun bool) (*ProjectMergePlan, error) {
-	return MergeProjectsWithOptions(repoProjectsDir, localProjectsDir, mapper, MergeOptions{DryRun: dryRun})
+func MergeProjects(repoProjectsDir, localProjectsDir string, mapper *pathmap.Mapper, pretend bool) (*ProjectMergePlan, error) {
+	return MergeProjectsWithOptions(repoProjectsDir, localProjectsDir, mapper, MergeOptions{Pretend: pretend})
 }
 
 // MergeProjectsWithOptions merges repository projects into localProjectsDir, syncing renames
@@ -398,7 +398,7 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 				TargetPath: targetPath,
 			})
 		}
-		if !opts.DryRun {
+		if !opts.Pretend {
 			outBytes, err := marshalPrettyJSON(localDoc)
 			if err != nil {
 				return err
@@ -482,7 +482,7 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 				TargetPath: targetPath,
 				FolderURIs: localURIs,
 			})
-			if !opts.DryRun {
+			if !opts.Pretend {
 				outBytes, err := marshalPrettyJSON(doc)
 				if err != nil {
 					return nil, err
@@ -569,7 +569,7 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 					Name:       localName,
 					TargetPath: localPath,
 				})
-				if !opts.DryRun {
+				if !opts.Pretend {
 					if err := os.Remove(localPath); err != nil && !os.IsNotExist(err) {
 						return nil, fmt.Errorf("remove pruned local project %q: %w", localPath, err)
 					}
