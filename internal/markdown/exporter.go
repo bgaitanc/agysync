@@ -384,14 +384,54 @@ func isWindowsReserved(s string) bool {
 	}
 }
 
+// IndexArchiveSubdirs scans archiveRoot once and returns a map of lowercase uuid8 -> project subdir slug.
+func IndexArchiveSubdirs(archiveRoot string) map[string]string {
+	out := map[string]string{}
+	entries, err := os.ReadDir(archiveRoot)
+	if err != nil {
+		return out
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		subdir := ent.Name()
+		subEntries, err := os.ReadDir(filepath.Join(archiveRoot, subdir))
+		if err != nil {
+			continue
+		}
+		for _, fe := range subEntries {
+			if fe.IsDir() || !strings.HasSuffix(fe.Name(), ".md") {
+				continue
+			}
+			stem := strings.TrimSuffix(fe.Name(), ".md")
+			idx := strings.LastIndexByte(stem, '-')
+			if idx < 0 || idx+1 >= len(stem) {
+				continue
+			}
+			shortID := strings.ToLower(stem[idx+1:])
+			if len(shortID) == 8 {
+				out[shortID] = subdir
+			}
+		}
+	}
+	return out
+}
+
 func cleanupOldExports(archiveRoot, shortID, keepPath string) {
 	suffix := "-" + shortID + ".md"
+	cleanRoot := filepath.Clean(archiveRoot)
 	_ = filepath.WalkDir(archiveRoot, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
 		if strings.HasSuffix(d.Name(), suffix) && path != keepPath {
-			_ = os.Remove(path)
+			if rmErr := os.Remove(path); rmErr == nil {
+				dir := filepath.Dir(path)
+				if filepath.Clean(dir) != cleanRoot {
+					_ = os.Remove(dir)
+				}
+			}
 		}
 		return nil
 	})

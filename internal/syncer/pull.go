@@ -161,7 +161,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		localDBExists := fileExists(filepath.Join(e.Cfg.AntigravityDir, "conversations", cid+".db"))
 		localAnnPath := filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt")
 
-		action, reason := classifyPullAction(rc.summary, localSum, hasLocalSummary, localDBExists, localAnnPath, rc.annPath, opts.ForceOverwrite, e.tr())
+		action, reason := classifyPullAction(rc.summary, localSum, hasLocalSummary, localDBExists, localAnnPath, rc.annPath, projPlan.IDRemap, tombs, opts.ForceOverwrite, e.tr())
 		rc.action = action
 		rc.reason = reason
 
@@ -516,7 +516,7 @@ func hasAppliedProjectPrunes(plan *projects.ProjectMergePlan) bool {
 	return false
 }
 
-func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, localDBExists bool, localAnnPath, repoAnnPath string, force bool, tr *i18n.Translator) (PullActionKind, string) {
+func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, localDBExists bool, localAnnPath, repoAnnPath string, idRemap map[string]string, tombs *tombstones.Store, force bool, tr *i18n.Translator) (PullActionKind, string) {
 	if tr == nil {
 		tr = i18n.Default()
 	}
@@ -543,14 +543,14 @@ func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, loc
 		if remote.StepCount > local.StepCount {
 			return PullUpdate, tr.T(i18n.KeySyncReasonSameDateSteps, remote.StepCount, local.StepCount)
 		}
-		if action, reason, handled := classifyMetadataDiff(remote, local, localAnnPath, repoAnnPath, tr); handled {
+		if action, reason, handled := classifyMetadataDiff(remote, local, localAnnPath, repoAnnPath, idRemap, tombs, tr); handled {
 			return action, reason
 		}
 		return PullSkipUnchanged, tr.T(i18n.KeySyncReasonUnchanged)
 	}
 
 	if remote.LastModifiedTime == local.LastModifiedTime && remote.StepCount == local.StepCount {
-		if action, reason, handled := classifyMetadataDiff(remote, local, localAnnPath, repoAnnPath, tr); handled {
+		if action, reason, handled := classifyMetadataDiff(remote, local, localAnnPath, repoAnnPath, idRemap, tombs, tr); handled {
 			return action, reason
 		}
 		return PullSkipUnchanged, tr.T(i18n.KeySyncReasonUnchanged)
@@ -561,7 +561,19 @@ func classifyPullAction(remote, local *store.SummaryRecord, hasLocalSummary, loc
 	return PullSkipLocalNewer, tr.T(i18n.KeySyncReasonKeepLocal)
 }
 
-func classifyMetadataDiff(remote, local *store.SummaryRecord, localAnnPath, repoAnnPath string, tr *i18n.Translator) (PullActionKind, string, bool) {
+func classifyMetadataDiff(remote, local *store.SummaryRecord, localAnnPath, repoAnnPath string, idRemap map[string]string, tombs *tombstones.Store, tr *i18n.Translator) (PullActionKind, string, bool) {
+	effectiveRemoteProj := remote.ProjectID
+	if len(idRemap) > 0 {
+		if mapped, ok := idRemap[effectiveRemoteProj]; ok && mapped != "" {
+			effectiveRemoteProj = mapped
+		}
+	}
+	if tombs != nil && local.ProjectID != "" && effectiveRemoteProj != "" && effectiveRemoteProj != local.ProjectID {
+		if tomb, ok := tombs.Projects[local.ProjectID]; ok && tomb.MergedInto != "" {
+			return PullUpdate, tr.T(i18n.KeySyncReasonProjectMerged), true
+		}
+	}
+
 	titleChanged := remote.Title != "" && remote.Title != local.Title
 	annChanged := false
 	if fileExists(repoAnnPath) {

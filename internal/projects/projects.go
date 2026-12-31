@@ -130,9 +130,13 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 	localByFolderKey := map[string]string{}
 
 	// Pre-compute canonical local folder keys for existing tombstones for fast lookup.
+	// Skip merged tombstones (MergedInto != "") so they only match by exact project ID.
 	tombFolderKeys := map[string]string{}
 	if opts.Tombstones != nil {
 		for tid, tomb := range opts.Tombstones.Projects {
+			if tomb.MergedInto != "" {
+				continue
+			}
 			if len(tomb.FolderURIs) > 0 {
 				localURIs := translateURIsToLocal(tomb.FolderURIs, mapper)
 				if k := canonicalFolderKeySet(localURIs, mapper); k != "" {
@@ -323,6 +327,14 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 	localFolderKeyByID := map[string]string{}
 	localByFolderKey := map[string]string{}
 
+	isMergedTombstone := func(id string) bool {
+		if opts.Tombstones == nil {
+			return false
+		}
+		tomb, ok := opts.Tombstones.Projects[id]
+		return ok && tomb.MergedInto != ""
+	}
+
 	if entries, err := os.ReadDir(localProjectsDir); err == nil {
 		for _, ent := range entries {
 			if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".json") {
@@ -352,8 +364,10 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 			key := canonicalFolderKeySet(extractFolderURIs(doc), mapper)
 			if key != "" {
 				localFolderKeyByID[id] = key
-				if _, exists := localByFolderKey[key]; !exists {
-					localByFolderKey[key] = id
+				if !isMergedTombstone(id) {
+					if _, exists := localByFolderKey[key]; !exists {
+						localByFolderKey[key] = id
+					}
 				}
 			}
 		}
@@ -413,6 +427,9 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 		return nil
 	}
 
+	repoActiveIDs := map[string]bool{}
+	repoActiveFolderKeys := map[string]bool{}
+
 	repoEntries, err := os.ReadDir(repoProjectsDir)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read repo projects dir %q: %w", repoProjectsDir, err)
@@ -448,6 +465,11 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 			translateProjectURIs(doc, mapper, true)
 			localURIs := extractFolderURIs(doc)
 			key := canonicalFolderKeySet(localURIs, mapper)
+
+			repoActiveIDs[remoteID] = true
+			if key != "" {
+				repoActiveFolderKeys[key] = true
+			}
 
 			// 1. Exact ID already exists locally: preserve local settings/grants, sync rename if newer.
 			if _, exists := localByID[remoteID]; exists {
@@ -521,19 +543,19 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 		for _, tombID := range tombIDs {
 			tomb := opts.Tombstones.Projects[tombID]
 			var matched []string
-			if _, ok := localByID[tombID]; ok {
+			if _, ok := localByID[tombID]; ok && !repoActiveIDs[tombID] {
 				matched = append(matched, tombID)
 			}
-			if len(tomb.FolderURIs) > 0 {
+			if tomb.MergedInto == "" && len(tomb.FolderURIs) > 0 {
 				tombKey := canonicalFolderKeySet(translateURIsToLocal(tomb.FolderURIs, mapper), mapper)
-				if tombKey != "" {
+				if tombKey != "" && !repoActiveFolderKeys[tombKey] {
 					localIDs := make([]string, 0, len(localByID))
 					for lid := range localByID {
 						localIDs = append(localIDs, lid)
 					}
 					sort.Strings(localIDs)
 					for _, lid := range localIDs {
-						if lid == tombID {
+						if lid == tombID || repoActiveIDs[lid] {
 							continue
 						}
 						if localFolderKeyByID[lid] == tombKey {
@@ -584,6 +606,156 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 	}
 
 	return plan, nil
+}
+
+// LocalProjectInfo describes a project JSON stored in the local Antigravity config directory.
+type LocalProjectInfo struct {
+	ID           string
+	Name         string
+	FilePath     string
+	FolderURIs   []string
+	CanonicalKey string
+	ModTime      time.Time
+}
+
+// ListLocalProjects reads all local project JSON files from localProjectsDir, sorted by name then ID.
+func ListLocalProjects(localProjectsDir string, mapper *pathmap.Mapper) ([]LocalProjectInfo, error) {
+	entries, err := os.ReadDir(localProjectsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read local projects dir %q: %w", localProjectsDir, err)
+	}
+
+	var out []LocalProjectInfo
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".json") || isMetadataFile(ent.Name()) {
+			continue
+		}
+		fullPath := filepath.Join(localProjectsDir, ent.Name())
+		raw, err := os.ReadFile(fullPath)
+		if err != nil {
+			return nil, fmt.Errorf("read project %q: %w", fullPath, err)
+		}
+		doc, err := decodeJSONMap(raw)
+		if err != nil {
+			return nil, fmt.Errorf("parse project %q: %w", ent.Name(), err)
+		}
+		id := stringField(doc, "id")
+		if id == "" {
+			id = strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+		}
+		uris := extractFolderURIs(doc)
+		var modTime time.Time
+		if info, statErr := ent.Info(); statErr == nil {
+			modTime = info.ModTime().UTC()
+		}
+		out = append(out, LocalProjectInfo{
+			ID:           id,
+			Name:         stringField(doc, "name"),
+			FilePath:     fullPath,
+			FolderURIs:   uris,
+			CanonicalKey: canonicalFolderKeySet(uris, mapper),
+			ModTime:      modTime,
+		})
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		ni := strings.ToLower(out[i].Name)
+		nj := strings.ToLower(out[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// RenameLocalProject updates only the "name" field of a local project JSON file, preserving
+// permissionGrants, projectResources, settings, and other fields.
+func RenameLocalProject(targetPath, newName string, now time.Time) (oldName string, changed bool, err error) {
+	raw, err := os.ReadFile(targetPath)
+	if err != nil {
+		return "", false, fmt.Errorf("read project %q: %w", targetPath, err)
+	}
+	doc, err := decodeJSONMap(raw)
+	if err != nil {
+		return "", false, fmt.Errorf("parse project %q: %w", targetPath, err)
+	}
+	oldName = stringField(doc, "name")
+	if oldName == newName {
+		return oldName, false, nil
+	}
+	doc["name"] = newName
+	outBytes, err := marshalPrettyJSON(doc)
+	if err != nil {
+		return oldName, false, err
+	}
+	if err := atomicWrite(targetPath, outBytes); err != nil {
+		return oldName, false, err
+	}
+	if !now.IsZero() {
+		_ = os.Chtimes(targetPath, now, now)
+	}
+	return oldName, true, nil
+}
+
+// RemoveRepoProject deletes a project JSON matching projectID from repoProjectsDir and removes
+// its entry from projects/metadata.json.
+func RemoveRepoProject(repoProjectsDir, projectID string) (removed bool, err error) {
+	entries, err := os.ReadDir(repoProjectsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read repo projects dir %q: %w", repoProjectsDir, err)
+	}
+
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".json") || isMetadataFile(ent.Name()) {
+			continue
+		}
+		fullPath := filepath.Join(repoProjectsDir, ent.Name())
+		stem := strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+		match := stem == projectID
+		if !match {
+			raw, readErr := os.ReadFile(fullPath)
+			if readErr != nil {
+				continue
+			}
+			doc, parseErr := decodeJSONMap(raw)
+			if parseErr != nil {
+				continue
+			}
+			if stringField(doc, "id") == projectID {
+				match = true
+			}
+		}
+		if match {
+			if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
+				return removed, fmt.Errorf("remove repo project %q: %w", fullPath, err)
+			}
+			removed = true
+		}
+	}
+
+	metaPath := filepath.Join(repoProjectsDir, metadataFileName)
+	meta, origMetaBytes := loadMetadata(metaPath)
+	if _, ok := meta.Projects[projectID]; ok {
+		delete(meta.Projects, projectID)
+		removed = true
+		newMetaBytes, err := marshalMetadata(meta)
+		if err != nil {
+			return removed, err
+		}
+		if !bytes.Equal(origMetaBytes, newMetaBytes) {
+			if err := atomicWrite(metaPath, newMetaBytes); err != nil {
+				return removed, err
+			}
+		}
+	}
+	return removed, nil
 }
 
 // LocalProjectNames reads all project IDs -> names from a local projects dir.
@@ -678,10 +850,7 @@ func marshalPrettyJSON(doc map[string]any) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-func translateProjectURIs(doc map[string]any, mapper *pathmap.Mapper, toLocal bool) {
-	if mapper == nil {
-		return
-	}
+func visitProjectResourceURIs(doc map[string]any, fn func(uri string) (string, bool)) {
 	pr, ok := doc["projectResources"].(map[string]any)
 	if !ok {
 		return
@@ -695,20 +864,45 @@ func translateProjectURIs(doc map[string]any, mapper *pathmap.Mapper, toLocal bo
 		if !ok {
 			continue
 		}
-		uri, ok := m["folderUri"].(string)
-		if !ok || uri == "" {
-			continue
-		}
-		if toLocal {
-			if out, changed := mapper.ToLocal(uri); changed {
-				m["folderUri"] = out
+		if uri, ok := m["folderUri"].(string); ok && uri != "" {
+			if fn != nil {
+				if updated, changed := fn(uri); changed {
+					m["folderUri"] = updated
+				}
 			}
-		} else {
-			if out, changed := mapper.ToPortable(uri); changed {
-				m["folderUri"] = out
+		}
+		// Also handle nested wrappers such as {"gitFolder": {"folderUri": "..."}} deterministically.
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			sub, ok := m[k].(map[string]any)
+			if !ok {
+				continue
+			}
+			if uri, ok := sub["folderUri"].(string); ok && uri != "" {
+				if fn != nil {
+					if updated, changed := fn(uri); changed {
+						sub["folderUri"] = updated
+					}
+				}
 			}
 		}
 	}
+}
+
+func translateProjectURIs(doc map[string]any, mapper *pathmap.Mapper, toLocal bool) {
+	if mapper == nil {
+		return
+	}
+	visitProjectResourceURIs(doc, func(uri string) (string, bool) {
+		if toLocal {
+			return mapper.ToLocal(uri)
+		}
+		return mapper.ToPortable(uri)
+	})
 }
 
 func sanitizeMachineSpecificFields(doc map[string]any) {
@@ -725,24 +919,11 @@ func sanitizeMachineSpecificFields(doc map[string]any) {
 }
 
 func extractFolderURIs(doc map[string]any) []string {
-	pr, ok := doc["projectResources"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	resList, ok := pr["resources"].([]any)
-	if !ok {
-		return nil
-	}
 	var uris []string
-	for _, item := range resList {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if uri, ok := m["folderUri"].(string); ok && uri != "" {
-			uris = append(uris, uri)
-		}
-	}
+	visitProjectResourceURIs(doc, func(uri string) (string, bool) {
+		uris = append(uris, uri)
+		return "", false
+	})
 	return uris
 }
 

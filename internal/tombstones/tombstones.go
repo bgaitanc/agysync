@@ -20,12 +20,13 @@ type ConversationEntry struct {
 	Title     string    `json:"title,omitempty"`
 }
 
-// ProjectEntry records a deleted project tombstone.
+// ProjectEntry records a deleted or merged project tombstone.
 type ProjectEntry struct {
 	DeletedAt  time.Time `json:"deleted_at"`
 	Machine    string    `json:"machine,omitempty"`
 	Name       string    `json:"name,omitempty"`
 	FolderURIs []string  `json:"folder_uris,omitempty"`
+	MergedInto string    `json:"merged_into,omitempty"`
 }
 
 // SkillEntry records a deleted skill directory tombstone.

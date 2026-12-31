@@ -14,6 +14,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/config"
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/pathmap"
+	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/protofix"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
@@ -962,5 +963,295 @@ func TestEngineOnProgress(t *testing.T) {
 	}
 	if len(pullSteps) != 2 || pullSteps[0] != 1 || pullSteps[1] != 2 {
 		t.Fatalf("expected Pull step counters [1 2], got %v", pullSteps)
+	}
+}
+
+func seedGitFolderProject(t *testing.T, projDir, id, name, folderURI string, extraAllow bool) {
+	t.Helper()
+	pg := map[string]any{"v2Migrated": true}
+	if extraAllow {
+		pg["allow"] = []string{"read_file"}
+	}
+	doc := map[string]any{
+		"id":   id,
+		"name": name,
+		"projectResources": map[string]any{
+			"resources": []map[string]any{
+				{"gitFolder": map[string]any{"folderUri": folderURI}},
+			},
+		},
+		"permissionGrants": pg,
+		"settings":         map[string]any{},
+	}
+	b, _ := json.MarshalIndent(doc, "", "  ")
+	if err := os.WriteFile(filepath.Join(projDir, id+".json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMergeProjectsAndCrossDeviceSync(t *testing.T) {
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", "-b", "main", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare failed: %v (%s)", err, string(out))
+	}
+
+	linuxRoots := map[string]string{"source": "/home/user/Source", "home": "/home/user"}
+	winRoots := map[string]string{"source": `C:\Users\user\Source`, "home": `C:\Users\user`}
+
+	linuxA := setupSimulatedMachine(t, filepath.Join(tmp, "linux-a"), "linux-a", "linux", bare, linuxRoots)
+	srcID := "5ae3159f-764d-409e-ae5e-c6c28520a068"
+	dstID := "9e6c5063-c60b-4c93-9706-2bbfbcf277a8"
+	c1 := "54a6e623-8be2-4d2f-b983-d9446d91a18b"
+	c2 := "5a04b7b5-b7b5-4051-a325-55433094d6b8"
+	modT := "2026-12-09 07:31:05+00:00"
+
+	seedConversation(t, linuxA, c1, "Initial Chat", srcID, "dup-app", "file:///home/user/Source/app/", modT, "initial")
+	seedConversation(t, linuxA, c2, "Second Chat", dstID, "Org/dup-app", "file:///home/user/Source/app", modT, "second")
+	// Rewrite project JSONs to use nested gitFolder.folderUri shape.
+	seedGitFolderProject(t, linuxA.projDir, srcID, "dup-app", "file:///home/user/Source/app/", false)
+	seedGitFolderProject(t, linuxA.projDir, dstID, "Org/dup-app", "file:///home/user/Source/app", true)
+	if err := os.WriteFile(filepath.Join(linuxA.agyDir, "agyhub_summaries_proto.pb"), []byte("cache"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := linuxA.engine.Push(PushOptions{NoGitPush: true}); err != nil {
+		t.Fatalf("initial Push failed: %v", err)
+	}
+	configureRepoIdentity(t, linuxA.repoDir)
+	if _, err := linuxA.engine.Push(PushOptions{Force: true}); err != nil {
+		t.Fatalf("initial Push to remote failed: %v", err)
+	}
+
+	// Verify ListLocalProjects marks both gitFolder duplicates.
+	items, err := linuxA.engine.ListLocalProjects()
+	if err != nil {
+		t.Fatalf("ListLocalProjects failed: %v", err)
+	}
+	if len(items) != 2 || !items[0].DuplicateFolder || !items[1].DuplicateFolder {
+		t.Fatalf("expected 2 duplicate projects, got %+v", items)
+	}
+
+	// Running checker blocks real MergeProjects, allows pretend.
+	linuxA.engine.RunningChecker = func(string) (*safety.RunningProcessInfo, error) {
+		return &safety.RunningProcessInfo{PID: 42, FileName: "hub_test.json", ReasonKind: safety.ReasonActivePID}, nil
+	}
+	if _, err := linuxA.engine.MergeProjects(MergeProjectsOptions{Source: srcID, Target: dstID}); !errors.Is(err, ErrAntigravityRunning) {
+		t.Fatalf("expected ErrAntigravityRunning, got %v", err)
+	}
+	pretendRep, err := linuxA.engine.MergeProjects(MergeProjectsOptions{Source: "5ae3159f", Target: "9e6c5063", NewName: "unified-app", Pretend: true})
+	if err != nil {
+		t.Fatalf("MergeProjects pretend failed: %v", err)
+	}
+	if len(pretendRep.MovedConversations) != 1 || pretendRep.MovedConversations[0].ID != c1 || !pretendRep.RenamedTarget {
+		t.Fatalf("unexpected pretend report: %+v", pretendRep)
+	}
+	if _, err := os.Stat(filepath.Join(linuxA.projDir, srcID+".json")); err != nil {
+		t.Fatalf("pretend must not delete source project: %v", err)
+	}
+
+	// Clone Machine B (Windows) BEFORE merge so it holds both duplicate projects and deduplicated dstID->srcID.
+	winB := setupSimulatedMachine(t, filepath.Join(tmp, "win-b"), "win-b", "windows", bare, winRoots)
+	if _, err := winB.engine.Pull(PullOptions{}); err != nil {
+		t.Fatalf("winB initial Pull failed: %v", err)
+	}
+	configureRepoIdentity(t, winB.repoDir)
+
+	// Clone Machine B2 (Windows) that already has its own native UUID ("win-native") for the same folder
+	// alongside srcID (c1 -> srcID, c2 -> win-native).
+	winB2 := setupSimulatedMachine(t, filepath.Join(tmp, "win-b2"), "win-b2", "windows", bare, winRoots)
+	winNativeID := "win-native-1111-2222-3333-444444444444"
+	seedConversation(t, winB2, c2, "Second Chat", winNativeID, "local-app", "file:///C:/Users/user/Source/app", modT, "second")
+	seedGitFolderProject(t, winB2.projDir, winNativeID, "local-app", "file:///C:/Users/user/Source/app", true)
+	seedConversation(t, winB2, c1, "Initial Chat", srcID, "dup-app", "file:///C:/Users/user/Source/app/", modT, "initial")
+	seedGitFolderProject(t, winB2.projDir, srcID, "dup-app", "file:///C:/Users/user/Source/app/", false)
+	if err := os.WriteFile(filepath.Join(winB2.agyDir, "agyhub_summaries_proto.pb"), []byte("cache"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clone stale Machine C holding srcID BEFORE merge.
+	linuxC := setupSimulatedMachine(t, filepath.Join(tmp, "linux-c"), "linux-c", "linux", bare, linuxRoots)
+	if _, err := linuxC.engine.Pull(PullOptions{}); err != nil {
+		t.Fatalf("linuxC initial Pull failed: %v", err)
+	}
+	configureRepoIdentity(t, linuxC.repoDir)
+
+	// Now perform real MergeProjects on Machine A (with Antigravity closed).
+	linuxA.engine.RunningChecker = func(string) (*safety.RunningProcessInfo, error) { return nil, nil }
+	rep, err := linuxA.engine.MergeProjects(MergeProjectsOptions{
+		Source:  "5ae3159f",
+		Target:  "9e6c5063",
+		NewName: "unified-app",
+	})
+	if err != nil {
+		t.Fatalf("MergeProjects failed: %v", err)
+	}
+	if rep.BackupPath == "" || !rep.HubCacheRefreshed || !rep.RepoProjectRemoved || !rep.RepoTombstoneRecorded {
+		t.Fatalf("unexpected merge report flags: %+v", rep)
+	}
+	if _, err := os.Stat(filepath.Join(linuxA.projDir, srcID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("source project should be deleted")
+	}
+	if _, err := os.Stat(filepath.Join(linuxA.agyDir, "agyhub_summaries_proto.pb")); !os.IsNotExist(err) {
+		t.Fatalf("hub cache should be cleared")
+	}
+
+	// Check rewritten conversation_summaries.db + FTS5 + trajectory_metadata_blob.
+	sums, err := store.ReadAllSummaries(filepath.Join(linuxA.agyDir, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sums[c1].ProjectID != dstID {
+		t.Fatalf("c1 ProjectID = %q, want %q", sums[c1].ProjectID, dstID)
+	}
+	rawSum, _ := sums[c1].RawSummaryBytes()
+	if strings.Contains(string(rawSum), srcID) || !strings.Contains(string(rawSum), dstID) {
+		t.Fatalf("expected raw_summary rewritten from %s to %s", srcID, dstID)
+	}
+	for _, cid := range []string{c1, c2} {
+		fts, _ := store.ReadFTSRows(filepath.Join(linuxA.agyDir, "conversation_summaries.db"), cid)
+		if len(fts) == 0 || fts[0].Project != "unified-app" {
+			t.Fatalf("expected FTS project=unified-app for %s, got %+v", cid, fts)
+		}
+	}
+	convDB, err := sql.Open("sqlite", filepath.Join(linuxA.agyDir, "conversations", c1+".db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trajBlob []byte
+	var stepCount int
+	_ = convDB.QueryRow("SELECT data FROM trajectory_metadata_blob WHERE id='main'").Scan(&trajBlob)
+	_ = convDB.QueryRow("SELECT count(*) FROM steps").Scan(&stepCount)
+	_ = convDB.Close()
+	if strings.Contains(string(trajBlob), srcID) || !strings.Contains(string(trajBlob), dstID) || stepCount != 1 {
+		t.Fatalf("unexpected convDB state: hasSrc=%v hasDst=%v stepCount=%d",
+			strings.Contains(string(trajBlob), srcID), strings.Contains(string(trajBlob), dstID), stepCount)
+	}
+
+	// Verify tombstone in deletions.json has MergedInto and NO FolderURIs.
+	tombs, _, err := tombstones.Load(linuxA.repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tomb, ok := tombs.Projects[srcID]
+	if !ok || tomb.MergedInto != dstID || len(tomb.FolderURIs) != 0 {
+		t.Fatalf("unexpected merge tombstone: %+v (ok=%v)", tomb, ok)
+	}
+
+	// Verify rollback via RestoreBackup restores source project, old summaries, and hub cache.
+	if err := safety.RestoreBackup(rep.BackupPath, true); err != nil {
+		t.Fatalf("RestoreBackup failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(linuxA.projDir, srcID+".json")); err != nil {
+		t.Fatalf("expected source project restored after rollback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(linuxA.agyDir, "agyhub_summaries_proto.pb")); err != nil {
+		t.Fatalf("expected hub cache restored after rollback: %v", err)
+	}
+	restoredSums, _ := store.ReadAllSummaries(filepath.Join(linuxA.agyDir, "conversation_summaries.db"))
+	if restoredSums[c1].ProjectID != srcID {
+		t.Fatalf("expected c1 ProjectID restored to %s, got %s", srcID, restoredSums[c1].ProjectID)
+	}
+
+	// Re-apply merge and Push to remote; verify archive files moved to unified-app/ and old dirs cleaned.
+	if _, err := linuxA.engine.MergeProjects(MergeProjectsOptions{Source: srcID, Target: dstID, NewName: "unified-app"}); err != nil {
+		t.Fatalf("re-run MergeProjects failed: %v", err)
+	}
+	if _, err := linuxA.engine.Push(PushOptions{}); err != nil {
+		t.Fatalf("post-merge Push failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(linuxA.repoDir, "archive", "dup-app")); !os.IsNotExist(err) {
+		t.Fatalf("expected archive/dup-app removed")
+	}
+	if _, err := os.Stat(filepath.Join(linuxA.repoDir, "archive", "org-dup-app")); !os.IsNotExist(err) {
+		t.Fatalf("expected archive/org-dup-app removed")
+	}
+	entries, err := os.ReadDir(filepath.Join(linuxA.repoDir, "archive", "unified-app"))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected 2 markdown files in archive/unified-app, got %v (err=%v)", entries, err)
+	}
+
+	// Verify Machine B (Windows) — which had deduplicated dstID->srcID so both c1 and c2 pointed to srcID —
+	// sees both flagged in RepoNewer via Status(), then Pull --prune recreates dstID, prunes srcID,
+	// and reassigns both conversations to dstID.
+	if _, err := exec.Command("git", "-C", winB.repoDir, "pull", "--rebase", "origin", "main").CombinedOutput(); err != nil {
+		t.Fatalf("winB git pull failed: %v", err)
+	}
+	st, err := winB.engine.Status()
+	if err != nil {
+		t.Fatalf("winB Status failed: %v", err)
+	}
+	if len(st.RepoNewer) != 2 {
+		t.Fatalf("expected c1 and c2 flagged in RepoNewer on winB, got %+v", st.RepoNewer)
+	}
+	pullRep, err := winB.engine.Pull(PullOptions{Prune: true, RefreshHubCache: true})
+	if err != nil {
+		t.Fatalf("winB Pull --prune failed: %v", err)
+	}
+	if pullRep.UpdatedCount != 2 {
+		t.Fatalf("expected winB UpdatedCount=2, got %d", pullRep.UpdatedCount)
+	}
+	if _, err := os.Stat(filepath.Join(winB.projDir, srcID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("expected srcID pruned on winB")
+	}
+	if _, err := os.Stat(filepath.Join(winB.projDir, dstID+".json")); err != nil {
+		t.Fatalf("expected dstID created on winB: %v", err)
+	}
+	winNames := projects.LocalProjectNames(winB.projDir)
+	if winNames[dstID] != "unified-app" {
+		t.Fatalf("expected dstID named unified-app on winB, got %q", winNames[dstID])
+	}
+	winSums, _ := store.ReadAllSummaries(filepath.Join(winB.agyDir, "conversation_summaries.db"))
+	if winSums[c1].ProjectID != dstID || winSums[c2].ProjectID != dstID {
+		t.Fatalf("expected c1 and c2 reassigned to %s on winB, got c1=%s c2=%s", dstID, winSums[c1].ProjectID, winSums[c2].ProjectID)
+	}
+
+	// Verify Machine B2 (Windows) — which already had its own native UUID ("win-native") alongside srcID —
+	// sees ONLY c1 flagged in RepoNewer, prunes srcID, keeps & renames win-native (deduplicating dstID->win-native),
+	// and reassigns c1 to win-native.
+	oldMT := time.Now().UTC().Add(-5 * time.Minute)
+	_ = os.Chtimes(filepath.Join(winB2.projDir, srcID+".json"), oldMT, oldMT)
+	_ = os.Chtimes(filepath.Join(winB2.projDir, winNativeID+".json"), oldMT, oldMT)
+	if out, err := exec.Command("git", "clone", bare, winB2.repoDir).CombinedOutput(); err != nil {
+		t.Fatalf("winB2 git clone failed: %v (%s)", err, string(out))
+	}
+	st2, err := winB2.engine.Status()
+	if err != nil {
+		t.Fatalf("winB2 Status failed: %v", err)
+	}
+	if len(st2.RepoNewer) != 1 || st2.RepoNewer[0].ID != c1 {
+		t.Fatalf("expected only c1 flagged in RepoNewer on winB2, got %+v", st2.RepoNewer)
+	}
+	pullRep2, err := winB2.engine.Pull(PullOptions{Prune: true, RefreshHubCache: true})
+	if err != nil {
+		t.Fatalf("winB2 Pull --prune failed: %v", err)
+	}
+	if pullRep2.UpdatedCount != 1 {
+		t.Fatalf("expected winB2 UpdatedCount=1, got %d", pullRep2.UpdatedCount)
+	}
+	if _, err := os.Stat(filepath.Join(winB2.projDir, srcID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("expected srcID pruned on winB2")
+	}
+	if _, err := os.Stat(filepath.Join(winB2.projDir, winNativeID+".json")); err != nil {
+		t.Fatalf("expected win-native preserved on winB2: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(winB2.projDir, dstID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("expected dstID deduplicated onto win-native on winB2 (not created)")
+	}
+	win2Names := projects.LocalProjectNames(winB2.projDir)
+	if win2Names[winNativeID] != "unified-app" {
+		t.Fatalf("expected win-native renamed to unified-app on winB2, got %q", win2Names[winNativeID])
+	}
+	win2Sums, _ := store.ReadAllSummaries(filepath.Join(winB2.agyDir, "conversation_summaries.db"))
+	if win2Sums[c1].ProjectID != winNativeID || win2Sums[c2].ProjectID != winNativeID {
+		t.Fatalf("expected c1 and c2 assigned to %s on winB2, got c1=%s c2=%s", winNativeID, win2Sums[c1].ProjectID, win2Sums[c2].ProjectID)
+	}
+
+	// Verify stale Machine C pushing without --prune does NOT resurrect srcID in repo.
+	if _, err := linuxC.engine.Push(PushOptions{}); err != nil {
+		t.Fatalf("linuxC Push failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(linuxC.repoDir, "projects", srcID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("stale Machine C must not resurrect merged srcID in repo")
 	}
 }

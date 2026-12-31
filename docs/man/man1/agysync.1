@@ -210,6 +210,41 @@ Overwrite local conversations even if the local version has a newer
 .BR \-r ", " \-\-refresh\-hub\-cache
 Remove \fBagyhub_summaries_proto.pb\fR (backed up first) so Antigravity rebuilds
 its sidebar UI cache from \fBconversation_summaries.db\fR.
+.SS merge\-projects
+.B agysync merge\-projects
+.RI [ options ]
+.I source
+.I target
+.br
+.B agysync merge\-projects
+.BR \-L | \-\-list
+.RI [ options ]
+.PP
+List local projects with conversation counts and duplicate\-folder markers, or
+merge a duplicate source project into a target project.
+Rewrites \fBproject_id\fR, \fBraw_summary\fR, \fBtrajectory_metadata_blob\fR,
+and FTS5 project metadata with an automatic \fBpre\-sync\fR backup, removes
+the source project JSON, clears \fBagyhub_summaries_proto.pb\fR, and records
+an ID\-only \fBmerged_into\fR tombstone in \fBdeletions.json\fR.
+Fails if Antigravity is running (except with \fB\-\-list\fR or
+\fB\-\-pretend\fR).
+.TP
+.BR \-L ", " \-\-list
+List local projects with conversation counts and \fB[DUP]\fR markers
+(read\-only).
+.TP
+.BR \-n ", " \-\-name " " \fIname\fR
+Rename the target project while merging.
+.TP
+.BR \-p ", " \-\-pretend
+Simulate the merge without modifying local files or \fBrepo_path\fR.
+.TP
+.BR \-B ", " \-\-no\-backup
+Skip creating the automatic \fBpre\-sync\fR backup.
+.TP
+.BR \-R ", " \-\-no\-repo\-cleanup
+Do not remove the source project or record a merge tombstone in
+\fBrepo_path\fR.
 .SS export\-md
 .B agysync export\-md
 .RI [ options ]

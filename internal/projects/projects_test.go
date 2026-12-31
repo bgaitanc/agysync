@@ -325,3 +325,221 @@ func TestProjectPruneAndZombieProtection(t *testing.T) {
 		t.Fatalf("protected local project should still exist: %v", err)
 	}
 }
+
+func TestGitFolderURIExportAndDeduplication(t *testing.T) {
+	tmp := t.TempDir()
+	linuxProjects := filepath.Join(tmp, "linux-projects")
+	repoProjects := filepath.Join(tmp, "repo-projects")
+	winProjects := filepath.Join(tmp, "win-projects")
+	_ = os.MkdirAll(linuxProjects, 0o755)
+	_ = os.MkdirAll(winProjects, 0o755)
+
+	linuxGit := `{
+  "id": "linux-git-1",
+  "name": "repo-app",
+  "projectResources": {"resources": [{"gitFolder": {"folderUri": "file:///home/user/Source/repo-app/"}}]},
+  "permissionGrants": {"allow": ["cmd"], "v2Migrated": true},
+  "settings": {}
+}`
+	if err := os.WriteFile(filepath.Join(linuxProjects, "linux-git-1.json"), []byte(linuxGit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	winGit := `{
+  "id": "win-git-1",
+  "name": "repo-app",
+  "projectResources": {"resources": [{"gitFolder": {"folderUri": "file:///c%3A/Users/user/Source/repo-app"}}]},
+  "permissionGrants": {"v2Migrated": true},
+  "settings": {}
+}`
+	if err := os.WriteFile(filepath.Join(winProjects, "win-git-1.json"), []byte(winGit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	linuxMapper := pathmap.New(map[string]string{"source": "/home/user/Source"}, "linux")
+	exported, err := ExportProjects(linuxProjects, repoProjects, linuxMapper)
+	if err != nil {
+		t.Fatalf("ExportProjects failed: %v", err)
+	}
+	if exported != 1 {
+		t.Fatalf("exported = %d, want 1", exported)
+	}
+
+	repoRaw, err := os.ReadFile(filepath.Join(repoProjects, "linux-git-1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(repoRaw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	uris := extractFolderURIs(doc)
+	if len(uris) != 1 || uris[0] != "agysync://root/source/repo-app/" {
+		t.Fatalf("expected portable gitFolder.folderUri, got %v", uris)
+	}
+
+	winMapper := pathmap.New(map[string]string{"source": `C:\Users\user\Source`}, "windows")
+	plan, err := MergeProjects(repoProjects, winProjects, winMapper, false)
+	if err != nil {
+		t.Fatalf("MergeProjects failed: %v", err)
+	}
+	if got := plan.IDRemap["linux-git-1"]; got != "win-git-1" {
+		t.Fatalf("IDRemap[linux-git-1] = %q, want win-git-1", got)
+	}
+	if len(plan.NewProjects) != 0 || len(plan.Deduplicated) != 1 {
+		t.Fatalf("unexpected plan: new=%d dedup=%d", len(plan.NewProjects), len(plan.Deduplicated))
+	}
+}
+
+func TestPruneProtectsActiveFolderAndMergedTombstone(t *testing.T) {
+	tmp := t.TempDir()
+	linuxProjects := filepath.Join(tmp, "linux-projects")
+	repoProjects := filepath.Join(tmp, "repo-projects")
+	winProjects := filepath.Join(tmp, "win-projects")
+	_ = os.MkdirAll(linuxProjects, 0o755)
+	_ = os.MkdirAll(repoProjects, 0o755)
+	_ = os.MkdirAll(winProjects, 0o755)
+
+	oldTime := time.Now().UTC().Add(-10 * time.Minute)
+	writeGitProj := func(dir, file, id, name, uri string, mt time.Time) {
+		p := filepath.Join(dir, file)
+		body := `{
+  "id": "` + id + `",
+  "name": "` + name + `",
+  "projectResources": {"resources": [{"gitFolder": {"folderUri": "` + uri + `"}}]},
+  "permissionGrants": {"v2Migrated": true},
+  "settings": {}
+}`
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, mt, mt)
+	}
+
+	// Surviving target in repo & locally, plus duplicate source on Windows and a Windows-native UUID for the same folder.
+	writeGitProj(repoProjects, "dst-id.json", "dst-id", "unified-app", "agysync://root/source/repo-app", oldTime)
+	writeGitProj(winProjects, "src-id.json", "src-id", "old-dup", "file:///C:/Users/user/Source/repo-app/", oldTime)
+	writeGitProj(winProjects, "dst-id.json", "dst-id", "old-name", "file:///C:/Users/user/Source/repo-app", oldTime)
+	writeGitProj(winProjects, "win-native.json", "win-native", "local-app", "file:///C:/Users/user/Source/repo-app", oldTime)
+
+	tombs := tombstones.New()
+	tombs.Projects["src-id"] = tombstones.ProjectEntry{
+		DeletedAt:  time.Now().UTC().Add(-1 * time.Minute),
+		Machine:    "linux",
+		Name:       "old-dup",
+		FolderURIs: []string{"agysync://root/source/repo-app/"},
+		MergedInto: "dst-id",
+	}
+
+	// Stale machine still having src-id AND dst-id: zombie protection must block src-id only, not dst-id.
+	writeGitProj(linuxProjects, "src-id.json", "src-id", "old-dup", "file:///home/user/Source/repo-app/", oldTime)
+	writeGitProj(linuxProjects, "dst-id.json", "dst-id", "unified-app", "file:///home/user/Source/repo-app", oldTime)
+	linuxMapper := pathmap.New(map[string]string{"source": "/home/user/Source"}, "linux")
+	if _, err := ExportProjectsWithOptions(linuxProjects, repoProjects, linuxMapper, ExportOptions{
+		MachineName: "stale",
+		Tombstones:  tombs,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repoProjects, "src-id.json")); !os.IsNotExist(err) {
+		t.Fatalf("merged tombstone must block stale src-id.json resurrection")
+	}
+	if _, err := os.Stat(filepath.Join(repoProjects, "dst-id.json")); err != nil {
+		t.Fatalf("surviving dst-id.json must remain in repo: %v", err)
+	}
+
+	// Pull --prune on Windows must prune ONLY exact src-id, preserving both dst-id and win-native.
+	winMapper := pathmap.New(map[string]string{"source": `C:\Users\user\Source`}, "windows")
+	plan, err := MergeProjectsWithOptions(repoProjects, winProjects, winMapper, MergeOptions{
+		Pretend:    false,
+		Prune:      true,
+		Tombstones: tombs,
+	})
+	if err != nil {
+		t.Fatalf("MergeProjectsWithOptions failed: %v", err)
+	}
+	if len(plan.PrunedProjects) != 1 || plan.PrunedProjects[0].ID != "src-id" {
+		t.Fatalf("expected only src-id pruned, got %+v", plan.PrunedProjects)
+	}
+	if _, err := os.Stat(filepath.Join(winProjects, "src-id.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected src-id.json pruned")
+	}
+	if _, err := os.Stat(filepath.Join(winProjects, "dst-id.json")); err != nil {
+		t.Fatalf("dst-id.json must survive merged prune: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(winProjects, "win-native.json")); err != nil {
+		t.Fatalf("win-native.json must survive merged prune: %v", err)
+	}
+}
+
+func TestListRenameAndRemoveRepoProject(t *testing.T) {
+	tmp := t.TempDir()
+	localDir := filepath.Join(tmp, "local")
+	repoDir := filepath.Join(tmp, "repo")
+	_ = os.MkdirAll(localDir, 0o755)
+	_ = os.MkdirAll(repoDir, 0o755)
+
+	p1 := `{
+  "id": "aaa-111",
+  "name": "Beta",
+  "projectResources": {"resources": [{"gitFolder": {"folderUri": "file:///home/user/Source/beta/"}}]},
+  "permissionGrants": {"allow": ["read_file"], "v2Migrated": true},
+  "settings": {"theme": "dark"}
+}`
+	p2 := `{
+  "id": "bbb-222",
+  "name": "Alpha",
+  "projectResources": {"resources": [{"gitFolder": {"folderUri": "file:///home/user/Source/beta"}}]},
+  "permissionGrants": {"v2Migrated": true},
+  "settings": {}
+}`
+	if err := os.WriteFile(filepath.Join(localDir, "aaa-111.json"), []byte(p1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "bbb-222.json"), []byte(p2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mapper := pathmap.New(map[string]string{"source": "/home/user/Source"}, "linux")
+	list, err := ListLocalProjects(localDir, mapper)
+	if err != nil {
+		t.Fatalf("ListLocalProjects failed: %v", err)
+	}
+	if len(list) != 2 || list[0].Name != "Alpha" || list[1].Name != "Beta" {
+		t.Fatalf("unexpected sorted list: %+v", list)
+	}
+	if list[0].CanonicalKey != list[1].CanonicalKey || list[0].CanonicalKey == "" {
+		t.Fatalf("expected matching CanonicalKey, got %q vs %q", list[0].CanonicalKey, list[1].CanonicalKey)
+	}
+
+	targetPath := filepath.Join(localDir, "aaa-111.json")
+	oldName, changed, err := RenameLocalProject(targetPath, "Gamma", time.Now().UTC())
+	if err != nil || !changed || oldName != "Beta" {
+		t.Fatalf("RenameLocalProject got old=%q changed=%v err=%v", oldName, changed, err)
+	}
+	renamedRaw, _ := os.ReadFile(targetPath)
+	var doc map[string]any
+	_ = json.Unmarshal(renamedRaw, &doc)
+	if doc["name"] != "Gamma" {
+		t.Fatalf("expected renamed name Gamma, got %v", doc["name"])
+	}
+	if pg, ok := doc["permissionGrants"].(map[string]any); !ok || pg["allow"] == nil {
+		t.Fatalf("expected permissionGrants preserved, got %v", doc["permissionGrants"])
+	}
+
+	// Export to repo then remove by ID (including metadata entry).
+	if _, err := ExportProjects(localDir, repoDir, mapper); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := RemoveRepoProject(repoDir, "bbb-222")
+	if err != nil || !removed {
+		t.Fatalf("RemoveRepoProject got removed=%v err=%v", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "bbb-222.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected bbb-222.json removed from repo")
+	}
+	meta, _ := loadMetadata(filepath.Join(repoDir, metadataFileName))
+	if _, exists := meta.Projects["bbb-222"]; exists {
+		t.Fatalf("expected bbb-222 removed from metadata.json")
+	}
+}

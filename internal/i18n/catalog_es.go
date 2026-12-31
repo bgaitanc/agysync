@@ -22,6 +22,7 @@ Comandos:
   status          Muestra estado local vs. repositorio (solo lectura)
   push            Exporta conversaciones, genera Markdown y sube cambios a GitHub
   pull            Importa conversaciones de forma aditiva (requiere Antigravity cerrado)
+  merge-projects  Lista proyectos locales o fusiona un proyecto duplicado en otro
   export-md       Exporta conversaciones locales a archivos Markdown legibles
   restore-backup  Lista o restaura un respaldo automático pre-sync
   doctor          Verifica dependencias, integridad SQLite, rutas y acceso remoto
@@ -169,6 +170,31 @@ Ejecuta "agysync config <acción> --help" para ver detalles de cada acción.`,
 	KeyPullHubCacheRefreshed: "Caché UI (agyhub_summaries_proto.pb) limpiado; Antigravity lo regenerará al iniciar.",
 	KeyPullUnmappedURIs:      "[AVISO] Algunas rutas no coincidieron con 'roots' en config.yaml:",
 
+	// merge-projects command
+	KeyMergeUsageHeader:        "Uso: agysync merge-projects --list [opciones]\n       agysync merge-projects [opciones] <origen> <destino>\n\nLista proyectos locales o fusiona un proyecto duplicado en otro (requiere Antigravity cerrado).",
+	KeyMergeFlagList:           "Listar proyectos locales con conteo de conversaciones y marcas de carpetas duplicadas (solo lectura)",
+	KeyMergeFlagName:           "Renombrar el proyecto destino durante la fusión",
+	KeyMergeFlagPretend:        "Simular la fusión sin modificar archivos locales ni repo_path",
+	KeyMergeFlagNoBackup:       "Omitir respaldo automático pre-sync",
+	KeyMergeFlagNoRepoCleanup:  "No eliminar el proyecto origen ni registrar tombstone de fusión en repo_path",
+	KeyMergeArgsErr:            "merge-projects requiere <origen> y <destino> (o --list)",
+	KeyMergeListArgsErr:        "merge-projects --list no acepta argumentos posicionales",
+	KeyMergeErr:                "Error al fusionar proyectos: %v",
+	KeyMergeNoProjects:         "No se encontraron proyectos locales en %s",
+	KeyMergeProjectsHeader:     "Proyectos locales (%d):",
+	KeyMergeDupHint:            "Sugerencia: los proyectos marcados [DUP] comparten la misma carpeta. Ejecuta 'agysync merge-projects -p <origen> <destino>' para simular la fusión.",
+	KeyMergeConvsCount:         "%d conv(s)",
+	KeyMergeBackupCreated:      "Backup pre-sync creado en: %s",
+	KeyMergeSummary:            "%sFusionado %s (%s) -> %s (%s): %d conversación(es) movida(s).",
+	KeyMergeRenamed:            "%sProyecto destino renombrado: %s -> %s",
+	KeyMergeHubCacheRefreshed:  "Caché UI (agyhub_summaries_proto.pb) limpiado; Antigravity lo regenerará al iniciar.",
+	KeyMergeRepoCleaned:        "%sLimpieza en repo: origen eliminado=%v | tombstone de fusión=%v",
+	KeyMergeNextPushHint:       "Siguiente paso: ejecuta 'agysync push' para actualizar el repositorio de respaldo y el archivo Markdown.",
+	KeyMergeErrAgyRunning:      "Antigravity está en ejecución (%s). Ciérralo por completo antes de ejecutar merge-projects para evitar corrupción en SQLite",
+	KeyMergeErrProjectNotFound: "no se encontró ningún proyecto local que coincida con %q",
+	KeyMergeErrProjectAmbiguous: "el selector %q coincide con %d proyectos (%s); especifica más caracteres o el ID completo",
+	KeyMergeErrSameProject:     "el origen y el destino apuntan al mismo proyecto (%s)",
+
 	// export-md command
 	KeyExportUsageHeader:     "Uso: agysync export-md [opciones]\n\nExporta conversaciones locales a archivos Markdown legibles.",
 	KeyExportFlagOut:         "Directorio de salida para archivos Markdown",
@@ -242,6 +268,7 @@ Ejecuta "agysync config <acción> --help" para ver detalles de cada acción.`,
 	KeySyncReasonLocalNewer:    "local más reciente",
 	KeySyncReasonSameDateSteps: "misma fecha, remota tiene más pasos (%d > %d)",
 	KeySyncReasonMetaChanged:   "título o anotación modificada",
+	KeySyncReasonProjectMerged: "proyecto fusionado",
 	KeySyncReasonUnchanged:     "sin cambios",
 	KeySyncReasonRemoteSteps:   "remota tiene más pasos",
 	KeySyncReasonKeepLocal:     "conservando versión local",
@@ -288,4 +315,8 @@ Ejecuta "agysync config <acción> --help" para ver detalles de cada acción.`,
 	KeyProgressCheckingSummaries:    "Verificando conversation_summaries.db...",
 	KeyProgressCheckingConvDBs:      "Verificando bases de datos de conversaciones",
 	KeyProgressCheckingRemote:       "Verificando conectividad con remoto Git...",
+	KeyProgressMergeStarting:        "Iniciando fusión de proyectos...",
+	KeyProgressMergePlanning:        "Resolviendo proyectos y conversaciones...",
+	KeyProgressMergeConvs:           "Reasignando conversaciones",
+	KeyProgressMergeProjects:        "Actualizando archivos de proyectos...",
 }

@@ -216,6 +216,41 @@ Sobreescribe conversaciones locales aunque la versión local tenga un
 Elimina \fBagyhub_summaries_proto.pb\fR (respaldado primero) para que
 Antigravity regenere la caché de su barra lateral desde
 \fBconversation_summaries.db\fR.
+.SS merge\-projects
+.B agysync merge\-projects
+.RI [ opciones ]
+.I origen
+.I destino
+.br
+.B agysync merge\-projects
+.BR \-L | \-\-list
+.RI [ opciones ]
+.PP
+Lista proyectos locales con conteo de conversaciones y marcas de carpetas
+duplicadas, o fusiona un proyecto duplicado en un proyecto destino.
+Reescribe \fBproject_id\fR, \fBraw_summary\fR, \fBtrajectory_metadata_blob\fR
+y metadatos FTS5 con respaldo automático \fBpre\-sync\fR, elimina el JSON del
+proyecto origen, limpia \fBagyhub_summaries_proto.pb\fR y registra un tombstone
+\fBmerged_into\fR por ID en \fBdeletions.json\fR.
+Falla si Antigravity está en ejecución (salvo con \fB\-\-list\fR o
+\fB\-\-pretend\fR).
+.TP
+.BR \-L ", " \-\-list
+Lista proyectos locales con conteo de conversaciones y marcas \fB[DUP]\fR
+(solo lectura).
+.TP
+.BR \-n ", " \-\-name " " \fInombre\fR
+Renombra el proyecto destino durante la fusión.
+.TP
+.BR \-p ", " \-\-pretend
+Simula la fusión sin modificar archivos locales ni \fBrepo_path\fR.
+.TP
+.BR \-B ", " \-\-no\-backup
+Omite la creación del respaldo automático \fBpre\-sync\fR.
+.TP
+.BR \-R ", " \-\-no\-repo\-cleanup
+No elimina el proyecto origen ni registra tombstone de fusión en
+\fBrepo_path\fR.
 .SS export\-md
 .B agysync export\-md
 .RI [ opciones ]

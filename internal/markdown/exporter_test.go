@@ -161,6 +161,51 @@ func TestRemoveArchivedConversationCleansEmptyDirs(t *testing.T) {
 	}
 }
 
+func TestIndexArchiveSubdirsAndCleanupEmptyDir(t *testing.T) {
+	tmp := t.TempDir()
+	archiveDir := filepath.Join(tmp, "archive")
+	cid := "54a6e623-8be2-4d2f-b983-d9446d91a18b"
+	sum := &store.SummaryRecord{
+		ConversationID:   cid,
+		Title:            "Initial Chat",
+		LastModifiedTime: "2026-12-08 10:00:00+00:00",
+	}
+
+	oldPath, err := ExportConversation(ExportOptions{
+		Summary:     sum,
+		ProjectName: "Old/Name",
+		ArchiveRoot: archiveDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := IndexArchiveSubdirs(archiveDir)
+	if got := idx["54a6e623"]; got != "old-name" {
+		t.Fatalf("IndexArchiveSubdirs[54a6e623] = %q, want old-name", got)
+	}
+
+	newPath, err := ExportConversation(ExportOptions{
+		Summary:     sum,
+		ProjectName: "new-name",
+		ArchiveRoot: archiveDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("expected old markdown removed: %q", oldPath)
+	}
+	if _, err := os.Stat(filepath.Join(archiveDir, "old-name")); !os.IsNotExist(err) {
+		t.Fatalf("expected empty old project dir removed")
+	}
+	if _, err := os.Stat(newPath); err != nil {
+		t.Fatalf("expected new markdown to exist: %v", err)
+	}
+	if _, err := os.Stat(archiveDir); err != nil {
+		t.Fatalf("archive root must remain: %v", err)
+	}
+}
+
 func jsonQuote(s string) string {
 	b := strings.ReplaceAll(s, `\`, `\\`)
 	b = strings.ReplaceAll(b, `"`, `\"`)

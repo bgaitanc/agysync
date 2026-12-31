@@ -22,6 +22,7 @@ Commands:
   status          Show local vs. repository state (read-only)
   push            Export conversations, generate Markdown, and push changes to GitHub
   pull            Additively import conversations (requires Antigravity to be closed)
+  merge-projects  List local projects or merge a duplicate project into another
   export-md       Export local conversations to readable Markdown files
   restore-backup  List or restore an automatic pre-sync backup
   doctor          Verify dependencies, SQLite integrity, path roots, and remote access
@@ -169,6 +170,31 @@ Run "agysync config <action> --help" for action-specific details.`,
 	KeyPullHubCacheRefreshed: "UI cache (agyhub_summaries_proto.pb) cleared; Antigravity will regenerate it on startup.",
 	KeyPullUnmappedURIs:      "[WARN] Some paths did not match any entry in 'roots' (config.yaml):",
 
+	// merge-projects command
+	KeyMergeUsageHeader:        "Usage: agysync merge-projects --list [options]\n       agysync merge-projects [options] <source> <target>\n\nList local projects or merge a duplicate source project into a target project (requires Antigravity to be closed).",
+	KeyMergeFlagList:           "List local projects with conversation counts and duplicate-folder markers (read-only)",
+	KeyMergeFlagName:           "Rename the target project while merging",
+	KeyMergeFlagPretend:        "Simulate the merge without modifying local files or repo_path",
+	KeyMergeFlagNoBackup:       "Skip automatic pre-sync backup",
+	KeyMergeFlagNoRepoCleanup:  "Do not remove the source project or record a merge tombstone in repo_path",
+	KeyMergeArgsErr:            "merge-projects requires <source> and <target> (or --list)",
+	KeyMergeListArgsErr:        "merge-projects --list does not accept positional arguments",
+	KeyMergeErr:                "Merge error: %v",
+	KeyMergeNoProjects:         "No local projects found in %s",
+	KeyMergeProjectsHeader:     "Local projects (%d):",
+	KeyMergeDupHint:            "Hint: projects marked [DUP] share the same folder URI. Run 'agysync merge-projects -p <source> <target>' to preview a merge.",
+	KeyMergeConvsCount:         "%d conv(s)",
+	KeyMergeBackupCreated:      "Pre-sync backup created at: %s",
+	KeyMergeSummary:            "%sMerged %s (%s) -> %s (%s): %d conversation(s) moved.",
+	KeyMergeRenamed:            "%sRenamed target project: %s -> %s",
+	KeyMergeHubCacheRefreshed:  "UI cache (agyhub_summaries_proto.pb) cleared; Antigravity will regenerate it on startup.",
+	KeyMergeRepoCleaned:        "%sRepository cleanup: source removed=%v | merge tombstone=%v",
+	KeyMergeNextPushHint:       "Next step: run 'agysync push' to update the backup repository and archive.",
+	KeyMergeErrAgyRunning:      "Antigravity is running (%s). Close it completely before running merge-projects to avoid SQLite corruption",
+	KeyMergeErrProjectNotFound: "no local project found matching %q",
+	KeyMergeErrProjectAmbiguous: "selector %q matches %d projects (%s); specify more characters or the full ID",
+	KeyMergeErrSameProject:     "source and target refer to the same project (%s)",
+
 	// export-md command
 	KeyExportUsageHeader:     "Usage: agysync export-md [options]\n\nExport local conversations to readable Markdown files.",
 	KeyExportFlagOut:         "Output directory for Markdown files",
@@ -242,6 +268,7 @@ Run "agysync config <action> --help" for action-specific details.`,
 	KeySyncReasonLocalNewer:    "local is newer",
 	KeySyncReasonSameDateSteps: "same timestamp, remote has more steps (%d > %d)",
 	KeySyncReasonMetaChanged:   "title or annotation changed",
+	KeySyncReasonProjectMerged: "project merged",
 	KeySyncReasonUnchanged:     "unchanged",
 	KeySyncReasonRemoteSteps:   "remote has more steps",
 	KeySyncReasonKeepLocal:     "keeping local version",
@@ -288,4 +315,8 @@ Run "agysync config <action> --help" for action-specific details.`,
 	KeyProgressCheckingSummaries:    "Checking conversation_summaries.db...",
 	KeyProgressCheckingConvDBs:      "Verifying conversation databases",
 	KeyProgressCheckingRemote:       "Checking Git remote connectivity...",
+	KeyProgressMergeStarting:        "Starting project merge...",
+	KeyProgressMergePlanning:        "Resolving projects and conversations...",
+	KeyProgressMergeConvs:           "Reassigning conversations",
+	KeyProgressMergeProjects:        "Updating project files...",
 }

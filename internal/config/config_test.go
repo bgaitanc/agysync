@@ -397,3 +397,32 @@ func TestKeyValidationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestSuggestRootsGitFolder(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home", "user")
+	cfgDir := filepath.Join(home, ".gemini", "config")
+	projDir := filepath.Join(cfgDir, "projects")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	slashHome := filepath.ToSlash(home)
+	uriPrefix := "file://" + slashHome
+	if slashHome[0] != '/' {
+		uriPrefix = "file:///" + slashHome
+	}
+
+	p1 := `{"id":"1","projectResources":{"resources":[{"gitFolder":{"folderUri":"` + uriPrefix + `/Projects/app-one"}}]}}`
+	if err := os.WriteFile(filepath.Join(projDir, "1.json"), []byte(p1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	roots, err := SuggestRoots(cfgDir, home)
+	if err != nil {
+		t.Fatalf("SuggestRoots failed: %v", err)
+	}
+	if roots["projects"] != filepath.Join(home, "Projects") {
+		t.Fatalf("roots[projects] = %q, want %q", roots["projects"], filepath.Join(home, "Projects"))
+	}
+}

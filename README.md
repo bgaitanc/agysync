@@ -285,6 +285,15 @@ agysync pull
   - `-f, --force-overwrite`: overwrite even if the local version has a newer `last_modified_time`.
   - `-r, --refresh-hub-cache`: remove `agyhub_summaries_proto.pb` (backed up first) so Antigravity rebuilds its UI cache from `conversation_summaries.db`.
 
+- **`agysync merge-projects [options] <source> <target>`**
+  Lists local projects with conversation counts and duplicate-folder markers, or safely merges a duplicate project into a target project (rewriting SQLite metadata, `raw_summary`, and FTS5 project names with an automatic `pre-sync` backup, clearing `agyhub_summaries_proto.pb`, and recording a merge tombstone in `repo_path`). **Fails immediately if Antigravity is running** unless `--list` or `--pretend` is used.
+  Flags:
+  - `-L, --list`: list local projects, conversation counts, and `[DUP]` markers (read-only).
+  - `-n, --name <name>`: rename the target project while merging.
+  - `-p, --pretend`: simulate the merge without modifying local files or `repo_path`.
+  - `-B, --no-backup`: skip creating the automatic `pre-sync` backup.
+  - `-R, --no-repo-cleanup`: do not remove the source project or record a merge tombstone in `repo_path`.
+
 - **`agysync export-md`**
   Exports local conversations to Markdown files without needing a sync repository or Git.
   Flags: `-d, --out <dir>` (default `./agysync-markdown-export`), `-o, --only <uuid>`, `-t, --include-thinking`.

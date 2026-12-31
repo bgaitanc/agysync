@@ -858,3 +858,97 @@ func TestCLIColorFlagsEnvAndConfig(t *testing.T) {
 		t.Fatalf("invalid subcommand --color should return exit 2: code=%d err=%q", c, errOut.String())
 	}
 }
+
+func TestCLIMergeProjects(t *testing.T) {
+	t.Setenv(config.EnvLanguage, "")
+	t.Setenv(ui.EnvNoColor, "")
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "cfg.yaml")
+	agyDir := filepath.Join(tmp, "antigravity")
+	cfgDir := filepath.Join(tmp, "config")
+	projDir := filepath.Join(cfgDir, "projects")
+	repoDir := filepath.Join(tmp, "repo")
+	backDir := filepath.Join(tmp, "backups")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		MachineName:    "test-box",
+		Language:       "en",
+		Color:          "auto",
+		GeminiDir:      tmp,
+		AntigravityDir: agyDir,
+		ConfigDir:      cfgDir,
+		RepoPath:       repoDir,
+		BackupDir:      backDir,
+		Roots:          map[string]string{"source": "/home/user/Source"},
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	p1 := `{"id":"5ae3159f-0000-0000-0000-000000000001","name":"dup-old","projectResources":{"resources":[{"gitFolder":{"folderUri":"file:///home/user/Source/app/"}}]},"permissionGrants":{"v2Migrated":true},"settings":{}}`
+	p2 := `{"id":"9e6c5063-0000-0000-0000-000000000002","name":"Org/dup-old","projectResources":{"resources":[{"gitFolder":{"folderUri":"file:///home/user/Source/app"}}]},"permissionGrants":{"v2Migrated":true},"settings":{}}`
+	if err := os.WriteFile(filepath.Join(projDir, "5ae3159f-0000-0000-0000-000000000001.json"), []byte(p1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "9e6c5063-0000-0000-0000-000000000002.json"), []byte(p2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+
+	// Usage error cases.
+	if code := run([]string{"merge-projects", "-c", cfgPath}, strings.NewReader(""), &out, &errOut); code != 2 {
+		t.Fatalf("expected exit 2 with no args, got %d", code)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"merge-projects", "-L", "extra", "-c", cfgPath}, strings.NewReader(""), &out, &errOut); code != 2 {
+		t.Fatalf("expected exit 2 with -L and positional arg, got %d", code)
+	}
+
+	// List plain vs colored StripANSI parity.
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"merge-projects", "-L", "-c", cfgPath, "-l", "en", "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("merge-projects -L failed: code=%d err=%q", code, errOut.String())
+	}
+	plainList := out.String()
+	if !strings.Contains(plainList, "[DUP]") || !strings.Contains(plainList, "dup-old") || !strings.Contains(plainList, "Org/dup-old") {
+		t.Fatalf("unexpected plain list output: %q", plainList)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"merge-projects", "-L", "-c", cfgPath, "-l", "en", "--color", "always"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("merge-projects -L --color always failed: code=%d err=%q", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "\x1b[") || ui.StripANSI(out.String()) != plainList {
+		t.Fatalf("colored output StripANSI mismatch:\ncolored=%q\nplain=%q", out.String(), plainList)
+	}
+
+	// Pretend in Spanish.
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"merge-projects", "-p", "5ae3159f", "9e6c5063", "-n", "unified-app", "-c", cfgPath, "-l", "es", "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("merge-projects -p es failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "[PRETEND]") || !strings.Contains(out.String(), "Fusionado") || !strings.Contains(out.String(), "unified-app") {
+		t.Fatalf("unexpected pretend es output: %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(projDir, "5ae3159f-0000-0000-0000-000000000001.json")); err != nil {
+		t.Fatalf("pretend must not delete source project")
+	}
+
+	// Help text in EN & ES.
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"merge-projects", "--help", "-l", "es"}, strings.NewReader(""), &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "--no-repo-cleanup") {
+		t.Fatalf("merge-projects --help -l es failed: code=%d err=%q", code, errOut.String())
+	}
+}

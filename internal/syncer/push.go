@@ -140,6 +140,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	}
 
 	projNames := projects.LocalProjectNames(filepath.Join(e.Cfg.ConfigDir, "projects"))
+	archiveSubdirs := markdown.IndexArchiveSubdirs(filepath.Join(e.Cfg.RepoPath, "archive"))
 	summariesDB := filepath.Join(e.Cfg.AntigravityDir, "conversation_summaries.db")
 	brainOpts := BrainOptions{
 		IncludeStepOutputs: e.Cfg.Sync.IncludeStepOutputs,
@@ -174,7 +175,17 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 			portableSum.AnnotationUpdatedAt = st.ModTime().UTC().Format(time.RFC3339Nano)
 		}
 
-		if !opts.Force && e.isRepoConversationUpToDate(portableSum, annSrc, convRepoDir, repoSummaryPath, repoDBPath) {
+		expectedSlug := markdown.SanitizeSlug(resolveProjectDisplayName(localSum, projNames), 40, "no-project")
+		archiveMismatch := false
+		shortID := strings.ToLower(strings.ReplaceAll(cid, "-", ""))
+		if len(shortID) >= 8 {
+			shortID = shortID[:8]
+		}
+		if curSlug, ok := archiveSubdirs[shortID]; ok && curSlug != expectedSlug {
+			archiveMismatch = true
+		}
+
+		if !opts.Force && !archiveMismatch && e.isRepoConversationUpToDate(portableSum, annSrc, convRepoDir, repoSummaryPath, repoDBPath) {
 			report.SkippedUnchanged = append(report.SkippedUnchanged, cid)
 			continue
 		}

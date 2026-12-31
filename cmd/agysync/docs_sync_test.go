@@ -351,7 +351,7 @@ func TestManPageSync(t *testing.T) {
 	}
 	wantSubcommands := []string{
 		"config", "doctor", "export-md", "help", "init",
-		"man", "pull", "push", "restore-backup", "status", "version",
+		"man", "merge-projects", "pull", "push", "restore-backup", "status", "version",
 	}
 	if !slices.Equal(enManStruct.subcommands, wantSubcommands) {
 		t.Errorf("documented man subcommands = %v, want %v", enManStruct.subcommands, wantSubcommands)

@@ -322,16 +322,34 @@ func SuggestRoots(configDir, homeDir string) (map[string]string, error) {
 		}
 		var doc struct {
 			ProjectResources struct {
-				Resources []struct {
-					FolderURI string `json:"folderUri"`
-				} `json:"resources"`
+				Resources []map[string]any `json:"resources"`
 			} `json:"projectResources"`
 		}
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			continue
 		}
+		var uris []string
 		for _, r := range doc.ProjectResources.Resources {
-			p, ok := parseURIPath(r.FolderURI)
+			if uri, ok := r["folderUri"].(string); ok && uri != "" {
+				uris = append(uris, uri)
+			}
+			keys := make([]string, 0, len(r))
+			for k := range r {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				sub, ok := r[k].(map[string]any)
+				if !ok {
+					continue
+				}
+				if uri, ok := sub["folderUri"].(string); ok && uri != "" {
+					uris = append(uris, uri)
+				}
+			}
+		}
+		for _, uri := range uris {
+			p, ok := parseURIPath(uri)
 			if !ok {
 				continue
 			}

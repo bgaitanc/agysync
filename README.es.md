@@ -285,6 +285,15 @@ agysync pull
   - `-f, --force-overwrite`: sobreescribe aunque la versión local tenga un `last_modified_time` más reciente.
   - `-r, --refresh-hub-cache`: elimina `agyhub_summaries_proto.pb` (respaldado previamente) para que Antigravity regenere el caché de interfaz desde `conversation_summaries.db`.
 
+- **`agysync merge-projects [opciones] <origen> <destino>`**
+  Lista proyectos locales con el conteo de conversaciones y marcas de carpetas duplicadas, o fusiona de forma segura un proyecto duplicado en otro proyecto destino (reescribiendo metadatos SQLite, `raw_summary` y nombres de proyecto en FTS5 con respaldo `pre-sync` automático, limpiando `agyhub_summaries_proto.pb` y registrando un tombstone de fusión en `repo_path`). **Falla inmediatamente si Antigravity está en ejecución** salvo con `--list` o `--pretend`.
+  Flags:
+  - `-L, --list`: lista proyectos locales, conteo de conversaciones y marcas `[DUP]` (solo lectura).
+  - `-n, --name <nombre>`: renombra el proyecto destino durante la fusión.
+  - `-p, --pretend`: simula la fusión sin modificar archivos locales ni `repo_path`.
+  - `-B, --no-backup`: omite el respaldo automático `pre-sync`.
+  - `-R, --no-repo-cleanup`: no elimina el proyecto origen ni registra tombstone de fusión en `repo_path`.
+
 - **`agysync export-md`**
   Exporta conversaciones locales a archivos Markdown sin necesidad de repositorio ni Git.
   Flags: `-d, --out <dir>` (por defecto `./agysync-markdown-export`), `-o, --only <uuid>`, `-t, --include-thinking`.

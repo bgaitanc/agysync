@@ -70,6 +70,20 @@ func (e *Engine) Status() (*StatusReport, error) {
 	rep.LocalCount = len(localIDs)
 	rep.RepoCount = len(remoteIDs)
 
+	var projPlan *projects.ProjectMergePlan
+	idRemap := map[string]string{}
+	if rep.RepoExists {
+		if plan, pErr := projects.MergeProjectsWithOptions(
+			filepath.Join(e.Cfg.RepoPath, "projects"),
+			filepath.Join(e.Cfg.ConfigDir, "projects"),
+			e.Mapper,
+			projects.MergeOptions{Pretend: true, Prune: true, Tombstones: tombs},
+		); pErr == nil {
+			projPlan = plan
+			idRemap = plan.IDRemap
+		}
+	}
+
 	seen := map[string]struct{}{}
 	for _, cid := range localIDs {
 		seen[cid] = struct{}{}
@@ -107,7 +121,7 @@ func (e *Engine) Status() (*StatusReport, error) {
 			rep.RepoNewer = append(rep.RepoNewer, ConvBrief{ID: cid, Title: rc.summary.Title, LastModifiedTime: rc.summary.LastModifiedTime, StepCount: rc.summary.StepCount})
 		} else {
 			localAnnPath := filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt")
-			action, _, diff := classifyMetadataDiff(rc.summary, loc, localAnnPath, rc.annPath, e.tr())
+			action, _, diff := classifyMetadataDiff(rc.summary, loc, localAnnPath, rc.annPath, idRemap, tombs, e.tr())
 			if diff {
 				if action == PullSkipLocalNewer {
 					rep.LocalNewer = append(rep.LocalNewer, ConvBrief{ID: cid, Title: loc.Title, LastModifiedTime: loc.LastModifiedTime, StepCount: loc.StepCount})
@@ -160,12 +174,7 @@ func (e *Engine) Status() (*StatusReport, error) {
 			rep.PendingPruneConvs++
 		}
 
-		if projPlan, pErr := projects.MergeProjectsWithOptions(
-			filepath.Join(e.Cfg.RepoPath, "projects"),
-			filepath.Join(e.Cfg.ConfigDir, "projects"),
-			e.Mapper,
-			projects.MergeOptions{Pretend: true, Prune: true, Tombstones: tombs},
-		); pErr == nil {
+		if projPlan != nil {
 			for _, p := range projPlan.PrunedProjects {
 				if !p.SkippedLocalNewer {
 					rep.PendingPruneProjects++
