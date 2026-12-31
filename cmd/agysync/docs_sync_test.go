@@ -214,6 +214,7 @@ func parseManStructure(content string) manStructure {
 	var st manStructure
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	inExample := false
+	inConfigSH := false
 	flagSet := map[string]bool{}
 	shortLongSet := map[string]bool{}
 	envSet := map[string]bool{}
@@ -229,6 +230,8 @@ func parseManStructure(content string) manStructure {
 		switch {
 		case strings.HasPrefix(trimmed, ".SH "):
 			st.shCount++
+			shName := strings.TrimSpace(strings.TrimPrefix(trimmed, ".SH "))
+			inConfigSH = shName == "CONFIGURATION" || shName == "CONFIGURACIÓN"
 		case strings.HasPrefix(trimmed, ".SS "):
 			st.ssCount++
 			sub := strings.TrimSpace(strings.TrimPrefix(trimmed, ".SS "))
@@ -241,7 +244,7 @@ func parseManStructure(content string) manStructure {
 			continue
 		}
 
-		if inExample {
+		if inExample && inConfigSH {
 			if m := yamlKeyRe.FindStringSubmatch(line); len(m) == 2 {
 				yamlKeySet[m[1]] = true
 			}
@@ -350,7 +353,7 @@ func TestManPageSync(t *testing.T) {
 		t.Errorf("man subcommands mismatch:\n  en=%v\n  es=%v", enManStruct.subcommands, esManStruct.subcommands)
 	}
 	wantSubcommands := []string{
-		"config", "doctor", "export-md", "help", "init",
+		"config", "doctor", "export-md", "help", "ignore", "init",
 		"man", "merge-projects", "pull", "push", "restore-backup", "status", "version",
 	}
 	if !slices.Equal(enManStruct.subcommands, wantSubcommands) {

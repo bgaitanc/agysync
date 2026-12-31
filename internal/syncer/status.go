@@ -6,6 +6,7 @@ import (
 
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/i18n"
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
@@ -20,29 +21,63 @@ type ConvBrief struct {
 	StepCount        int64
 }
 
+// StatusOptions configures a read-only status inspection.
+type StatusOptions struct {
+	NoIgnore bool
+}
+
 // StatusReport summarizes local vs repository synchronization state without mutating disk.
 type StatusReport struct {
-	Running             *safety.RunningProcessInfo
-	RepoExists          bool
-	LocalCount          int
-	RepoCount           int
-	OnlyLocal           []ConvBrief
-	OnlyRepo            []ConvBrief
-	RepoNewer           []ConvBrief
-	LocalNewer          []ConvBrief
-	SyncedCount         int
-	PendingPruneConvs   int
+	Running              *safety.RunningProcessInfo
+	RepoExists           bool
+	RepoIgnoreExists     bool
+	LocalIgnoreExists    bool
+	LocalCount           int
+	RepoCount            int
+	OnlyLocal            []ConvBrief
+	OnlyRepo             []ConvBrief
+	RepoNewer            []ConvBrief
+	LocalNewer           []ConvBrief
+	SyncedCount          int
+	FilteredConvs        int
+	FilteredProjects     int
+	FilteredSkills       int
+	FilteredFiles        int
+	StaleIgnoredConvs    int
+	StaleIgnoredProjects int
+	StaleIgnoredCust     int
+	PendingPruneConvs    int
 	PendingPruneProjects int
-	PendingPruneSkills  int
-	PendingPruneFiles   int
-	Customizations      *customizations.StatusResult
-	UnmappedURIs        []string
+	PendingPruneSkills   int
+	PendingPruneFiles    int
+	Customizations       *customizations.StatusResult
+	UnmappedURIs         []string
+}
+
+// StaleIgnoredTotal returns the total count of [ignore] items that still have snapshots in the repo.
+func (r *StatusReport) StaleIgnoredTotal() int {
+	if r == nil {
+		return 0
+	}
+	return r.StaleIgnoredConvs + r.StaleIgnoredProjects + r.StaleIgnoredCust
 }
 
 // Status inspects local Antigravity state and the local clone of the data repository.
 func (e *Engine) Status() (*StatusReport, error) {
+	return e.StatusWithOptions(StatusOptions{})
+}
+
+// StatusWithOptions inspects local Antigravity state and the local clone of the data repository.
+func (e *Engine) StatusWithOptions(opts StatusOptions) (*StatusReport, error) {
+	matcher, err := e.LoadIgnoreMatcher(opts.NoIgnore)
+	if err != nil {
+		return nil, err
+	}
+
 	rep := &StatusReport{
-		RepoExists: dirExists(filepath.Join(e.Cfg.RepoPath, ".git")) || dirExists(filepath.Join(e.Cfg.RepoPath, "conversations")),
+		RepoExists:        dirExists(filepath.Join(e.Cfg.RepoPath, ".git")) || dirExists(filepath.Join(e.Cfg.RepoPath, "conversations")),
+		RepoIgnoreExists:  fileExists(e.RepoIgnorePath()),
+		LocalIgnoreExists: e.LocalIgnorePath != "" && fileExists(e.LocalIgnorePath),
 	}
 
 	if e.RunningChecker != nil {
@@ -66,6 +101,7 @@ func (e *Engine) Status() (*StatusReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	projIdx := e.buildProjectIndex()
 
 	rep.LocalCount = len(localIDs)
 	rep.RepoCount = len(remoteIDs)
@@ -77,10 +113,20 @@ func (e *Engine) Status() (*StatusReport, error) {
 			filepath.Join(e.Cfg.RepoPath, "projects"),
 			filepath.Join(e.Cfg.ConfigDir, "projects"),
 			e.Mapper,
-			projects.MergeOptions{Pretend: true, Prune: true, Tombstones: tombs},
+			projects.MergeOptions{Pretend: true, Prune: true, Tombstones: tombs, Ignore: matcher},
 		); pErr == nil {
 			projPlan = plan
 			idRemap = plan.IDRemap
+			rep.FilteredProjects = len(plan.FilteredProjects)
+		}
+		if matcher.HasRules() {
+			if repoProjs, rErr := projects.ListRepoProjects(filepath.Join(e.Cfg.RepoPath, "projects"), e.Mapper); rErr == nil {
+				for _, p := range repoProjs {
+					if matcher.MatchProject(ignore.ProjectTarget{ID: p.ID, Name: p.Name, URIs: e.expandURIs(p.FolderURIs), CanonicalKey: p.CanonicalKey}).Action == ignore.ActionIgnore {
+						rep.StaleIgnoredProjects++
+					}
+				}
+			}
 		}
 	}
 
@@ -88,6 +134,13 @@ func (e *Engine) Status() (*StatusReport, error) {
 	for _, cid := range localIDs {
 		seen[cid] = struct{}{}
 		loc := localMap[cid]
+		if act := matcher.MatchConversation(e.convTargetFromSummary(cid, loc), projIdx).Action; act != ignore.ActionInclude {
+			rep.FilteredConvs++
+			if _, inRepo := remoteMap[cid]; inRepo && act == ignore.ActionIgnore {
+				rep.StaleIgnoredConvs++
+			}
+			continue
+		}
 		for _, u := range loc.WorkspaceURIs {
 			e.Mapper.ToPortable(u)
 		}
@@ -139,6 +192,13 @@ func (e *Engine) Status() (*StatusReport, error) {
 			continue
 		}
 		rc := remoteMap[cid]
+		if act := matcher.MatchConversation(e.convTargetFromSummary(cid, rc.summary), projIdx).Action; act != ignore.ActionInclude {
+			rep.FilteredConvs++
+			if act == ignore.ActionIgnore {
+				rep.StaleIgnoredConvs++
+			}
+			continue
+		}
 		for _, u := range rc.summary.WorkspaceURIs {
 			e.Mapper.ToLocal(u)
 		}
@@ -159,6 +219,9 @@ func (e *Engine) Status() (*StatusReport, error) {
 				continue
 			}
 			loc, hasLoc := localMap[cid]
+			if hasLoc && matcher.MatchConversation(e.convTargetFromSummary(cid, loc), projIdx).Action != ignore.ActionInclude {
+				continue
+			}
 			existsLocally := hasLoc ||
 				fileExists(filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt")) ||
 				dirExists(filepath.Join(e.Cfg.AntigravityDir, "brain", cid))
@@ -186,10 +249,13 @@ func (e *Engine) Status() (*StatusReport, error) {
 	sort.Slice(rep.OnlyLocal, func(i, j int) bool { return rep.OnlyLocal[i].ID < rep.OnlyLocal[j].ID })
 	sort.Slice(rep.OnlyRepo, func(i, j int) bool { return rep.OnlyRepo[i].ID < rep.OnlyRepo[j].ID })
 	e.reportProgress(i18n.KeyProgressStatusCustomizations)
-	if custStatus, err := customizations.Status(e.customizationOptions(false, false, false, tombs)); err == nil {
+	if custStatus, err := customizations.Status(e.customizationOptions(false, false, false, false, matcher, tombs)); err == nil {
 		rep.Customizations = custStatus
 		rep.PendingPruneSkills = custStatus.PendingPruneSkills
 		rep.PendingPruneFiles = custStatus.PendingPruneFiles
+		rep.FilteredSkills = custStatus.FilteredSkills
+		rep.FilteredFiles = custStatus.FilteredFiles
+		rep.StaleIgnoredCust = custStatus.StaleIgnoredInRepo
 	}
 	rep.UnmappedURIs = e.Mapper.Unmapped()
 	return rep, nil

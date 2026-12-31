@@ -11,6 +11,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/gitrepo"
 	"github.com/bgaitanc/agysync/internal/i18n"
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/protofix"
 	"github.com/bgaitanc/agysync/internal/safety"
@@ -37,6 +38,8 @@ type PullOptions struct {
 	ForceOverwrite  bool
 	RefreshHubCache bool
 	Prune           bool
+	PruneIgnored    bool
+	NoIgnore        bool
 	SkipGit         bool
 }
 
@@ -47,6 +50,7 @@ const (
 	PullImportNew      PullActionKind = "import"
 	PullUpdate         PullActionKind = "update"
 	PullPrune          PullActionKind = "prune"
+	PullPruneIgnored   PullActionKind = "prune_ignored"
 	PullSkipLocalNewer PullActionKind = "skip_local_newer"
 	PullSkipUnchanged  PullActionKind = "skip_unchanged"
 )
@@ -61,16 +65,18 @@ type PullConvAction struct {
 
 // PullReport summarizes a Pull operation.
 type PullReport struct {
-	Actions           []PullConvAction
-	ProjectPlan       *projects.ProjectMergePlan
-	Customizations    *customizations.PullResult
-	BackupPath        string
-	ImportedCount     int
-	UpdatedCount      int
-	PrunedCount       int
-	SkippedCount      int
-	HubCacheRefreshed bool
-	UnmappedURIs      []string
+	Actions            []PullConvAction
+	ProjectPlan        *projects.ProjectMergePlan
+	Customizations     *customizations.PullResult
+	BackupPath         string
+	ImportedCount      int
+	UpdatedCount       int
+	PrunedCount        int
+	PrunedIgnoredCount int
+	FilteredCount      int
+	SkippedCount       int
+	HubCacheRefreshed  bool
+	UnmappedURIs       []string
 }
 
 type remoteConversation struct {
@@ -88,7 +94,7 @@ type remoteConversation struct {
 // Pull imports new or newer conversations from the sync repository into local Antigravity storage
 // in a strictly additive manner. It refuses to write if Antigravity appears to be running.
 func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
-	if opts.Prune && strings.TrimSpace(opts.OnlyUUID) != "" {
+	if (opts.Prune || opts.PruneIgnored) && strings.TrimSpace(opts.OnlyUUID) != "" {
 		return nil, fmt.Errorf("%s", e.tr().T(i18n.KeySyncPruneWithOnlyErr))
 	}
 
@@ -117,6 +123,12 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		}
 	}
 
+	matcher, err := e.LoadIgnoreMatcher(opts.NoIgnore)
+	if err != nil {
+		return nil, err
+	}
+	projIdx := e.buildProjectIndex()
+
 	tombs, _, err := tombstones.Load(e.Cfg.RepoPath)
 	if err != nil {
 		return nil, err
@@ -139,7 +151,9 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		Pretend:        true,
 		ForceOverwrite: opts.ForceOverwrite,
 		Prune:          opts.Prune,
+		PruneIgnored:   opts.PruneIgnored,
 		Tombstones:     tombs,
+		Ignore:         matcher,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("plan project merge: %w", err)
@@ -157,6 +171,10 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 
 	for _, cid := range targetIDs {
 		rc := remoteMap[cid]
+		if matcher.MatchConversation(e.convTargetFromSummary(cid, rc.summary), projIdx).Action != ignore.ActionInclude {
+			report.FilteredCount++
+			continue
+		}
 		localSum, hasLocalSummary := localSummaries[cid]
 		localDBExists := fileExists(filepath.Join(e.Cfg.AntigravityDir, "conversations", cid+".db"))
 		localAnnPath := filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt")
@@ -239,15 +257,58 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		}
 	}
 
+	var pruneIgnoredUUIDs []string
+	if opts.PruneIgnored && matcher.HasRules() {
+		// pull --prune-ignored removes ONLY out_of_scope local copies (never [ignore] items).
+		localSet := map[string]bool{}
+		for cid := range localSummaries {
+			localSet[cid] = true
+		}
+		if entries, err := os.ReadDir(filepath.Join(e.Cfg.AntigravityDir, "conversations")); err == nil {
+			for _, ent := range entries {
+				if !ent.IsDir() && strings.HasSuffix(ent.Name(), ".db") {
+					localSet[strings.TrimSuffix(ent.Name(), ".db")] = true
+				}
+			}
+		}
+		allLocalIDs := make([]string, 0, len(localSet))
+		for cid := range localSet {
+			allLocalIDs = append(allLocalIDs, cid)
+		}
+		sort.Strings(allLocalIDs)
+		for _, cid := range allLocalIDs {
+			if !tombstones.IsSafeSingleSegment(cid) {
+				continue
+			}
+			locSum := localSummaries[cid]
+			dec := matcher.MatchConversation(e.convTargetFromSummary(cid, locSum), projIdx)
+			if dec.Action != ignore.ActionOutOfScope {
+				continue
+			}
+			title := ""
+			if locSum != nil {
+				title = locSum.Title
+			}
+			report.Actions = append(report.Actions, PullConvAction{
+				ConversationID: cid,
+				Title:          title,
+				Action:         PullPruneIgnored,
+				Reason:         e.tr().T(i18n.KeyIgnoreActionOutOfScope),
+			})
+			pruneIgnoredUUIDs = append(pruneIgnoredUUIDs, cid)
+			report.PrunedIgnoredCount++
+		}
+	}
+
 	var custNeedsWrite bool
-	custOpts := e.customizationOptions(opts.ForceOverwrite, opts.Prune, false, tombs)
+	custOpts := e.customizationOptions(opts.ForceOverwrite, opts.Prune, opts.PruneIgnored, false, matcher, tombs)
 	if opts.OnlyUUID == "" {
 		custPlan, err := customizations.Pull(custOpts, true)
 		if err != nil {
 			return nil, fmt.Errorf("plan customizations pull: %w", err)
 		}
 		report.Customizations = custPlan
-		custNeedsWrite = custPlan != nil && (custPlan.ImportedCount > 0 || custPlan.UpdatedCount > 0 || custPlan.PrunedCount > 0)
+		custNeedsWrite = custPlan != nil && (custPlan.ImportedCount > 0 || custPlan.UpdatedCount > 0 || custPlan.PrunedCount > 0 || custPlan.PrunedIgnoredCount > 0)
 	}
 
 	if opts.Pretend {
@@ -255,8 +316,8 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		return report, nil
 	}
 
-	projNeedsWrite := len(projPlan.NewProjects) > 0 || len(projPlan.RenamedProjects) > 0 || hasAppliedProjectPrunes(projPlan)
-	nothingToWrite := len(toApply) == 0 && len(pruneUUIDs) == 0 && !projNeedsWrite && !opts.RefreshHubCache && !custNeedsWrite
+	projNeedsWrite := len(projPlan.NewProjects) > 0 || len(projPlan.RenamedProjects) > 0 || hasAppliedProjectPrunes(projPlan) || len(projPlan.PrunedIgnoredProjects) > 0
+	nothingToWrite := len(toApply) == 0 && len(pruneUUIDs) == 0 && len(pruneIgnoredUUIDs) == 0 && !projNeedsWrite && !opts.RefreshHubCache && !custNeedsWrite
 	if nothingToWrite {
 		report.UnmappedURIs = e.Mapper.Unmapped()
 		return report, nil
@@ -265,6 +326,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	// Create automatic pre-sync backup before writing anything to ~/.gemini/.
 	backupTargets := append([]string(nil), updateUUIDs...)
 	backupTargets = append(backupTargets, pruneUUIDs...)
+	backupTargets = append(backupTargets, pruneIgnoredUUIDs...)
 	var backupPath string
 	if !opts.NoBackup {
 		e.reportProgress(i18n.KeyProgressCreatingBackup)
@@ -284,13 +346,15 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 
 	var createdPaths []string
 
-	// 1. Apply project changes (new projects, renames, deduplicated IDRemap, and prunes).
+	// 1. Apply project changes (new projects, renames, deduplicated IDRemap, prunes, and prune-ignored).
 	e.reportProgress(i18n.KeyProgressPullProjects)
 	appliedProjPlan, err := projects.MergeProjectsWithOptions(repoProjectsDir, localProjectsDir, e.Mapper, projects.MergeOptions{
 		Pretend:        false,
 		ForceOverwrite: opts.ForceOverwrite,
 		Prune:          opts.Prune,
+		PruneIgnored:   opts.PruneIgnored,
 		Tombstones:     tombs,
+		Ignore:         matcher,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("apply project merge: %w", err)
@@ -406,13 +470,15 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 		}
 	}
 
-	// 2e. Remove pruned conversations (already captured in pre-sync backup).
-	if len(pruneUUIDs) > 0 {
+	// 2e. Remove pruned and out-of-scope (--prune-ignored) conversations (already captured in pre-sync backup).
+	allRemoveUUIDs := append([]string(nil), pruneUUIDs...)
+	allRemoveUUIDs = append(allRemoveUUIDs, pruneIgnoredUUIDs...)
+	if len(allRemoveUUIDs) > 0 {
 		e.reportProgress(i18n.KeyProgressPullPruning)
-		if err := store.DeleteSummaries(summariesDB, pruneUUIDs); err != nil {
+		if err := store.DeleteSummaries(summariesDB, allRemoveUUIDs); err != nil {
 			return nil, fmt.Errorf("delete pruned summaries: %w", err)
 		}
-		for _, cid := range pruneUUIDs {
+		for _, cid := range allRemoveUUIDs {
 			for _, suffix := range []string{".db", ".db-wal", ".db-shm"} {
 				p := filepath.Join(localConvsDir, cid+suffix)
 				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {

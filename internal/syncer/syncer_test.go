@@ -13,6 +13,7 @@ import (
 
 	"github.com/bgaitanc/agysync/internal/config"
 	"github.com/bgaitanc/agysync/internal/customizations"
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/pathmap"
 	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/protofix"
@@ -1253,5 +1254,255 @@ func TestMergeProjectsAndCrossDeviceSync(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(linuxC.repoDir, "projects", srcID+".json")); !os.IsNotExist(err) {
 		t.Fatalf("stale Machine C must not resurrect merged srcID in repo")
+	}
+}
+
+func TestAgysyncIgnoreEndToEndMultiOS(t *testing.T) {
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", "-b", "main", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare failed: %v (%s)", err, string(out))
+	}
+
+	linuxRoots := map[string]string{"work": "/home/user/work", "home": "/home/user"}
+	winRoots := map[string]string{"work": `C:\Users\user\work`, "home": `C:\Users\user`}
+
+	linux := setupSimulatedMachine(t, filepath.Join(tmp, "linux"), "linux-box", "linux", bare, linuxRoots)
+	win := setupSimulatedMachine(t, filepath.Join(tmp, "win"), "win-box", "windows", bare, winRoots)
+
+	linEnv := ignore.NewEnv("linux", "linux-box", []string{"work"})
+	winEnv := ignore.NewEnv("windows", "win-box", []string{"home"})
+	bsdEnv := ignore.NewEnv("freebsd", "bsd-box", nil)
+	linux.engine.EnvOverride = &linEnv
+	win.engine.EnvOverride = &winEnv
+
+	cShared := "11111111-1111-1111-1111-111111111111"
+	cLinux := "22222222-2222-2222-2222-222222222222"
+	cLinuxKeep := "33333333-3333-3333-3333-333333333333"
+	cSecret := "44444444-4444-4444-4444-444444444444"
+	modT := "2026-12-20 10:00:00+00:00"
+
+	seedConversation(t, linux, cShared, "Shared Chat", "p-shared", "shared-app", "file:///home/user/work/shared-app", modT, "shared")
+	seedConversation(t, linux, cLinux, "Linux Only Chat", "p-linux", "linux-tools", "file:///home/user/work/linux-tools", modT, "lin")
+	seedConversation(t, linux, cLinuxKeep, "Cross Exception", "p-linux", "linux-tools", "file:///home/user/work/linux-tools", modT, "keep")
+	seedConversation(t, linux, cSecret, "Retroactive Secret", "p-secret", "secret-proj", "file:///home/user/work/secret-proj", modT, "sec")
+
+	// 1. Seed a linux-only skill and a secret skill.
+	if err := os.MkdirAll(filepath.Join(linux.cfgDir, "skills", "linux-pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linux.cfgDir, "skills", "linux-pkg", "SKILL.md"), []byte("linux skill"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(linux.cfgDir, "skills", "secret-skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linux.cfgDir, "skills", "secret-skill", "SKILL.md"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Initial push WITHOUT .agysyncignore so cSecret/p-secret/secret-skill exist in repo (retroactive test).
+	if _, err := linux.engine.Push(PushOptions{NoGitPush: true}); err != nil {
+		t.Fatalf("initial push: %v", err)
+	}
+	configureRepoIdentity(t, linux.repoDir)
+	if _, err := linux.engine.Push(PushOptions{}); err != nil {
+		t.Fatalf("initial push remote: %v", err)
+	}
+
+	// 3. Add .agysyncignore in repo covering [only:linux] (with !conv override) and [ignore] (retroactive).
+	ignoreContent := `[only:linux]
+project:linux-tools
+skill:linux-pkg
+!conv:` + cLinuxKeep[:8] + `
+
+[ignore]
+project:secret-proj
+skill:secret-skill
+`
+	if err := os.WriteFile(filepath.Join(linux.repoDir, ignore.FileName), []byte(ignoreContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Push with only .agysyncignore changed must commit and push it.
+	igPush, err := linux.engine.Push(PushOptions{})
+	if err != nil {
+		t.Fatalf("push .agysyncignore only failed: %v", err)
+	}
+	if !igPush.Committed || !igPush.Pushed {
+		t.Fatalf("expected .agysyncignore-only push to commit & push, got %+v", igPush)
+	}
+
+	// 4. Windows clones and checks status & pull: linux-tools/cLinux/linux-pkg and secret-proj/cSecret are filtered.
+	if out, err := exec.Command("git", "clone", bare, win.repoDir).CombinedOutput(); err != nil {
+		t.Fatalf("win git clone: %v (%s)", err, string(out))
+	}
+	configureRepoIdentity(t, win.repoDir)
+
+	winStatus, err := win.engine.Status()
+	if err != nil {
+		t.Fatalf("win Status: %v", err)
+	}
+	if winStatus.FilteredConvs != 2 || winStatus.FilteredProjects != 2 {
+		t.Fatalf("unexpected win filtered counts: convs=%d projs=%d", winStatus.FilteredConvs, winStatus.FilteredProjects)
+	}
+	if winStatus.StaleIgnoredConvs != 1 || winStatus.StaleIgnoredProjects != 1 || winStatus.StaleIgnoredCust == 0 {
+		t.Fatalf("expected stale [ignore] repo counts on win, got convs=%d projs=%d cust=%d",
+			winStatus.StaleIgnoredConvs, winStatus.StaleIgnoredProjects, winStatus.StaleIgnoredCust)
+	}
+
+	winPull, err := win.engine.Pull(PullOptions{})
+	if err != nil {
+		t.Fatalf("win Pull: %v", err)
+	}
+	if winPull.ImportedCount != 2 { // cShared + cLinuxKeep (overridden by !conv)
+		t.Fatalf("expected 2 imported on win (shared + !conv override), got %d", winPull.ImportedCount)
+	}
+	if _, err := os.Stat(filepath.Join(win.agyDir, "conversations", cLinux+".db")); !os.IsNotExist(err) {
+		t.Fatalf("cLinux must not be pulled to windows")
+	}
+	if _, err := os.Stat(filepath.Join(win.agyDir, "conversations", cLinuxKeep+".db")); err != nil {
+		t.Fatalf("!conv override cLinuxKeep must be pulled to windows: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(win.agyDir, "conversations", cSecret+".db")); !os.IsNotExist(err) {
+		t.Fatalf("cSecret must not be pulled to windows")
+	}
+	if _, err := os.Stat(filepath.Join(win.cfgDir, "skills", "linux-pkg")); !os.IsNotExist(err) {
+		t.Fatalf("linux-pkg skill must not be pulled to windows")
+	}
+
+	// 5. push --prune on Windows MUST protect [only:linux] and [ignore] items in repo (no deletions/tombstones).
+	winPrune, err := win.engine.Push(PushOptions{Prune: true})
+	if err != nil {
+		t.Fatalf("win Push --prune: %v", err)
+	}
+	if winPrune.PrunedTotal() != 0 {
+		t.Fatalf("push --prune on windows must NOT prune filtered items, got %+v", winPrune)
+	}
+	if _, err := os.Stat(filepath.Join(win.repoDir, "conversations", cLinux+".db")); err != nil {
+		if _, err2 := os.Stat(filepath.Join(win.repoDir, "conversations", cLinux, "conversation.db")); err2 != nil {
+			t.Fatalf("cLinux must remain protected in repo: %v", err2)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(win.repoDir, "projects", "p-linux.json")); err != nil {
+		t.Fatalf("p-linux must remain protected in repo: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(win.repoDir, "customizations", "skills", "linux-pkg")); err != nil {
+		t.Fatalf("linux-pkg skill must remain protected in repo: %v", err)
+	}
+
+	// 6. Test pull --prune-ignored on Windows: simulate pre-existing local copies of cLinux + cSecret.
+	//    pull --prune-ignored MUST remove out_of_scope (cLinux, p-linux, linux-pkg) after pre-sync backup,
+	//    and MUST NOT remove [ignore] (cSecret, p-secret, secret-skill).
+	seedConversation(t, win, cLinux, "Linux Only Chat", "p-linux", "linux-tools", `file:///C:/Users/user/work/linux-tools`, modT, "lin")
+	seedConversation(t, win, cSecret, "Retroactive Secret", "p-secret", "secret-proj", `file:///C:/Users/user/work/secret-proj`, modT, "sec")
+	if err := os.MkdirAll(filepath.Join(win.cfgDir, "skills", "linux-pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(win.cfgDir, "skills", "linux-pkg", "SKILL.md"), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(win.cfgDir, "skills", "secret-skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(win.cfgDir, "skills", "secret-skill", "SKILL.md"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plain pull --prune MUST NOT delete cLinux.
+	if _, err := win.engine.Pull(PullOptions{Prune: true}); err != nil {
+		t.Fatalf("win plain Pull --prune: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(win.agyDir, "conversations", cLinux+".db")); err != nil {
+		t.Fatalf("plain pull --prune must not delete out_of_scope local conversation: %v", err)
+	}
+
+	// Explicit pull --prune-ignored cleans out_of_scope, creates backup, keeps [ignore].
+	piRep, err := win.engine.Pull(PullOptions{PruneIgnored: true})
+	if err != nil {
+		t.Fatalf("win Pull --prune-ignored: %v", err)
+	}
+	if piRep.BackupPath == "" {
+		t.Fatalf("expected pre-sync backup created on pull --prune-ignored")
+	}
+	if _, err := os.Stat(filepath.Join(win.agyDir, "conversations", cLinux+".db")); !os.IsNotExist(err) {
+		t.Fatalf("cLinux should be removed locally by pull --prune-ignored")
+	}
+	if _, err := os.Stat(filepath.Join(win.projDir, "p-linux.json")); !os.IsNotExist(err) {
+		t.Fatalf("p-linux should be removed locally by pull --prune-ignored")
+	}
+	if _, err := os.Stat(filepath.Join(win.cfgDir, "skills", "linux-pkg")); !os.IsNotExist(err) {
+		t.Fatalf("linux-pkg should be removed locally by pull --prune-ignored")
+	}
+	if _, err := os.Stat(filepath.Join(win.agyDir, "conversations", cSecret+".db")); err != nil {
+		t.Fatalf("[ignore] conversation cSecret MUST NOT be deleted locally by pull --prune-ignored: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(win.projDir, "p-secret.json")); err != nil {
+		t.Fatalf("[ignore] project p-secret MUST NOT be deleted locally by pull --prune-ignored: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(win.cfgDir, "skills", "secret-skill")); err != nil {
+		t.Fatalf("[ignore] skill secret-skill MUST NOT be deleted locally by pull --prune-ignored: %v", err)
+	}
+
+	// 7. Test symmetric push --prune-ignored on Linux: removes ONLY [ignore] snapshots from repo,
+	//    keeps local files untouched, creates NO tombstones, and preserves [only:linux] items.
+	piPush, err := linux.engine.Push(PushOptions{PruneIgnored: true})
+	if err != nil {
+		t.Fatalf("linux Push --prune-ignored: %v", err)
+	}
+	if len(piPush.PrunedIgnoredConversations) != 1 || piPush.PrunedIgnoredConversations[0] != cSecret {
+		t.Fatalf("expected only cSecret pruned-ignored from repo, got %+v", piPush.PrunedIgnoredConversations)
+	}
+	if len(piPush.PrunedIgnoredProjects) != 1 || piPush.PrunedIgnoredProjects[0] != "p-secret" {
+		t.Fatalf("expected only p-secret pruned-ignored from repo, got %+v", piPush.PrunedIgnoredProjects)
+	}
+	if _, err := os.Stat(filepath.Join(linux.repoDir, "conversations", cSecret)); !os.IsNotExist(err) {
+		t.Fatalf("expected cSecret removed from repo by push --prune-ignored")
+	}
+	if _, err := os.Stat(filepath.Join(linux.repoDir, "projects", "p-secret.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected p-secret removed from repo by push --prune-ignored")
+	}
+	if _, err := os.Stat(filepath.Join(linux.repoDir, "customizations", "skills", "secret-skill")); !os.IsNotExist(err) {
+		t.Fatalf("expected secret-skill removed from repo by push --prune-ignored")
+	}
+	// Local copies on Linux MUST remain intact.
+	if _, err := os.Stat(filepath.Join(linux.agyDir, "conversations", cSecret+".db")); err != nil {
+		t.Fatalf("local cSecret must remain untouched on push --prune-ignored: %v", err)
+	}
+	// No tombstone created.
+	tombs, _, err := tombstones.Load(linux.repoDir)
+	if err != nil || !tombs.IsEmpty() {
+		t.Fatalf("push --prune-ignored must not create tombstones, got %+v err=%v", tombs, err)
+	}
+
+	// 8. CheckIgnore simulated for FreeBSD.
+	chk, err := linux.engine.CheckIgnore(CheckIgnoreOptions{EnvOverride: &bsdEnv})
+	if err != nil {
+		t.Fatalf("CheckIgnore freebsd: %v", err)
+	}
+	foundLinuxProj := false
+	for _, it := range chk.Items {
+		if it.Kind == "project" && it.ID == "p-linux" && it.Action == ignore.ActionOutOfScope {
+			foundLinuxProj = true
+		}
+	}
+	if !foundLinuxProj {
+		t.Fatalf("expected p-linux out_of_scope on simulated freebsd, got %+v", chk.Items)
+	}
+
+	// 9. --no-ignore bypasses rules during Push/Status.
+	stBypass, err := win.engine.StatusWithOptions(StatusOptions{NoIgnore: true})
+	if err != nil {
+		t.Fatalf("StatusWithOptions NoIgnore: %v", err)
+	}
+	if stBypass.FilteredConvs != 0 || stBypass.FilteredProjects != 0 {
+		t.Fatalf("expected 0 filtered with NoIgnore=true, got %+v", stBypass)
+	}
+
+	// 10. Reject --prune-ignored combined with --only.
+	if _, err := linux.engine.Push(PushOptions{PruneIgnored: true, OnlyUUID: cShared}); err == nil {
+		t.Fatalf("expected error combining Push --prune-ignored with --only")
+	}
+	if _, err := win.engine.Pull(PullOptions{PruneIgnored: true, OnlyUUID: cShared}); err == nil {
+		t.Fatalf("expected error combining Pull --prune-ignored with --only")
 	}
 }

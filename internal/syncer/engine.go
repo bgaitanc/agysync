@@ -8,12 +8,15 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/bgaitanc/agysync/internal/config"
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/i18n"
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/pathmap"
+	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
 	"github.com/bgaitanc/agysync/internal/tombstones"
@@ -28,13 +31,15 @@ type ProgressEvent struct {
 
 // Engine coordinates backup, path translation, Git operations, and safe SQLite merging.
 type Engine struct {
-	Cfg            *config.Config
-	Mapper         *pathmap.Mapper
-	RunningChecker safety.RunningChecker
-	Translator     *i18n.Translator
-	Out            io.Writer
-	Err            io.Writer
-	OnProgress     func(ProgressEvent)
+	Cfg             *config.Config
+	Mapper          *pathmap.Mapper
+	RunningChecker  safety.RunningChecker
+	Translator      *i18n.Translator
+	Out             io.Writer
+	Err             io.Writer
+	OnProgress      func(ProgressEvent)
+	EnvOverride     *ignore.Env
+	LocalIgnorePath string
 }
 
 // NewEngine creates an Engine with defaults derived from cfg.
@@ -48,12 +53,105 @@ func NewEngine(cfg *config.Config) *Engine {
 		loc = i18n.LocaleEn
 	}
 	return &Engine{
-		Cfg:            cfg,
-		Mapper:         pathmap.New(cfg.Roots, ""),
-		RunningChecker: safety.CheckAntigravityRunning,
-		Translator:     i18n.New(loc),
-		Out:            os.Stdout,
-		Err:            os.Stderr,
+		Cfg:             cfg,
+		Mapper:          pathmap.New(cfg.Roots, ""),
+		RunningChecker:  safety.CheckAntigravityRunning,
+		Translator:      i18n.New(loc),
+		Out:             os.Stdout,
+		Err:             os.Stderr,
+		LocalIgnorePath: config.LocalIgnorePath(cfg),
+	}
+}
+
+// EffectiveEnv returns the environment used when evaluating .agysyncignore rules.
+func (e *Engine) EffectiveEnv() ignore.Env {
+	if e != nil && e.EnvOverride != nil {
+		return *e.EnvOverride
+	}
+	if e == nil || e.Cfg == nil {
+		return ignore.NewEnv(runtime.GOOS, "", nil)
+	}
+	return ignore.NewEnv(runtime.GOOS, e.Cfg.MachineName, e.Cfg.Tags)
+}
+
+// RepoIgnorePath returns the shared .agysyncignore path inside the data repository.
+func (e *Engine) RepoIgnorePath() string {
+	if e == nil || e.Cfg == nil {
+		return ""
+	}
+	return filepath.Join(e.Cfg.RepoPath, ignore.FileName)
+}
+
+// LoadIgnoreMatcher loads shared and local .agysyncignore files (or returns an empty matcher when noIgnore is true).
+func (e *Engine) LoadIgnoreMatcher(noIgnore bool) (*ignore.Matcher, error) {
+	env := e.EffectiveEnv()
+	if noIgnore {
+		return ignore.Empty(env), nil
+	}
+	return ignore.LoadFiles(e.RepoIgnorePath(), e.LocalIgnorePath, env)
+}
+
+func (e *Engine) expandURIs(uris []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(u string) {
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	for _, u := range uris {
+		add(u)
+		if e.Mapper != nil {
+			if port, changed := e.Mapper.ToPortable(u); changed {
+				add(port)
+			}
+			if loc, changed := e.Mapper.ToLocal(u); changed {
+				add(loc)
+			}
+		}
+	}
+	return out
+}
+
+func (e *Engine) buildProjectIndex() *ignore.ProjectIndex {
+	var targets []ignore.ProjectTarget
+	localProjs, _ := projects.ListLocalProjects(filepath.Join(e.Cfg.ConfigDir, "projects"), e.Mapper)
+	for _, p := range localProjs {
+		targets = append(targets, ignore.ProjectTarget{
+			ID:           p.ID,
+			Name:         p.Name,
+			URIs:         e.expandURIs(p.FolderURIs),
+			CanonicalKey: p.CanonicalKey,
+		})
+	}
+	repoProjs, _ := projects.ListRepoProjects(filepath.Join(e.Cfg.RepoPath, "projects"), e.Mapper)
+	for _, p := range repoProjs {
+		targets = append(targets, ignore.ProjectTarget{
+			ID:           p.ID,
+			Name:         p.Name,
+			URIs:         e.expandURIs(p.FolderURIs),
+			CanonicalKey: p.CanonicalKey,
+		})
+	}
+	return ignore.NewProjectIndex(targets)
+}
+
+func (e *Engine) convTargetFromSummary(cid string, sum *store.SummaryRecord) ignore.ConvTarget {
+	title := ""
+	projID := ""
+	var uris []string
+	if sum != nil {
+		title = sum.Title
+		projID = sum.ProjectID
+		uris = e.expandURIs(sum.WorkspaceURIs)
+	}
+	return ignore.ConvTarget{
+		ID:        cid,
+		Title:     title,
+		ProjectID: projID,
+		URIs:      uris,
 	}
 }
 
@@ -64,7 +162,7 @@ func (e *Engine) tr() *i18n.Translator {
 	return i18n.Default()
 }
 
-func (e *Engine) customizationOptions(forceOverwrite, prune, forcePush bool, tombs *tombstones.Store) customizations.Options {
+func (e *Engine) customizationOptions(forceOverwrite, prune, pruneIgnored, forcePush bool, matcher *ignore.Matcher, tombs *tombstones.Store) customizations.Options {
 	geminiDir := strings.TrimSpace(e.Cfg.GeminiDir)
 	if geminiDir == "" && strings.TrimSpace(e.Cfg.ConfigDir) != "" {
 		parent := filepath.Dir(filepath.Clean(e.Cfg.ConfigDir))
@@ -85,6 +183,8 @@ func (e *Engine) customizationOptions(forceOverwrite, prune, forcePush bool, tom
 		ForceOverwrite:         forceOverwrite,
 		ForcePush:              forcePush,
 		Prune:                  prune,
+		PruneIgnored:           pruneIgnored,
+		Ignore:                 matcher,
 		Tombstones:             tombs,
 		Translator:             e.tr(),
 	}

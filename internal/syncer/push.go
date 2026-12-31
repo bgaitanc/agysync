@@ -11,6 +11,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/gitrepo"
 	"github.com/bgaitanc/agysync/internal/i18n"
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/markdown"
 	"github.com/bgaitanc/agysync/internal/projects"
 	"github.com/bgaitanc/agysync/internal/protofix"
@@ -21,28 +22,34 @@ import (
 // PushOptions configures an export + Git push run.
 type PushOptions struct {
 	OnlyUUID        string
-	Pretend          bool
+	Pretend         bool
 	NoGitPush       bool
 	IncludeThinking bool
 	Force           bool
 	Prune           bool
+	PruneIgnored    bool
+	NoIgnore        bool
 	CommitMessage   string
 	SkipGit         bool
 }
 
 // PushReport summarizes the result of a Push operation.
 type PushReport struct {
-	TotalLocal          int
-	Exported            []string
-	SkippedUnchanged    []string
-	MarkdownPaths       []string
-	ProjectsExported    int
-	PrunedConversations []string
-	PrunedProjects      []string
-	Customizations      *customizations.PushResult
-	UnmappedURIs        []string
-	Committed           bool
-	Pushed              bool
+	TotalLocal                 int
+	Exported                   []string
+	SkippedUnchanged           []string
+	FilteredConversations      int
+	MarkdownPaths              []string
+	ProjectsExported           int
+	FilteredProjects           int
+	PrunedConversations        []string
+	PrunedProjects             []string
+	PrunedIgnoredConversations []string
+	PrunedIgnoredProjects      []string
+	Customizations             *customizations.PushResult
+	UnmappedURIs               []string
+	Committed                  bool
+	Pushed                     bool
 }
 
 // PrunedTotal returns the total number of conversations, projects, skills, and customization files pruned.
@@ -57,6 +64,18 @@ func (r *PushReport) PrunedTotal() int {
 	return n
 }
 
+// PrunedIgnoredTotal returns the total number of stale [ignore] snapshots removed from the repository.
+func (r *PushReport) PrunedIgnoredTotal() int {
+	if r == nil {
+		return 0
+	}
+	n := len(r.PrunedIgnoredConversations) + len(r.PrunedIgnoredProjects)
+	if r.Customizations != nil {
+		n += len(r.Customizations.PrunedIgnoredSkills) + len(r.Customizations.PrunedIgnoredFiles)
+	}
+	return n
+}
+
 type repoManifest struct {
 	FormatVersion int       `json:"format_version"`
 	LastMachine   string    `json:"last_machine"`
@@ -64,8 +83,18 @@ type repoManifest struct {
 }
 
 // ExportMarkdownOnly generates readable Markdown files from local conversations without touching
-// the sync repo or Git.
+// the sync repo or Git, honoring .agysyncignore rules.
 func (e *Engine) ExportMarkdownOnly(outDir, onlyUUID string, includeThinking bool) ([]string, error) {
+	return e.ExportMarkdownWithOptions(outDir, onlyUUID, includeThinking, false)
+}
+
+// ExportMarkdownWithOptions generates readable Markdown files from local conversations,
+// optionally bypassing .agysyncignore when noIgnore is true.
+func (e *Engine) ExportMarkdownWithOptions(outDir, onlyUUID string, includeThinking, noIgnore bool) ([]string, error) {
+	matcher, err := e.LoadIgnoreMatcher(noIgnore)
+	if err != nil {
+		return nil, err
+	}
 	e.reportProgress(i18n.KeyProgressScanLocal)
 	localSummaries, allIDs, err := e.scanLocalConversations()
 	if err != nil {
@@ -76,11 +105,15 @@ func (e *Engine) ExportMarkdownOnly(outDir, onlyUUID string, includeThinking boo
 		return nil, err
 	}
 	projNames := projects.LocalProjectNames(filepath.Join(e.Cfg.ConfigDir, "projects"))
+	projIdx := e.buildProjectIndex()
 
 	var written []string
 	for i, cid := range targetIDs {
 		e.reportProgressStep(i+1, len(targetIDs), i18n.KeyProgressExportingMD)
 		sum := localSummaries[cid]
+		if matcher.MatchConversation(e.convTargetFromSummary(cid, sum), projIdx).Action != ignore.ActionInclude {
+			continue
+		}
 		annTitle := extractAnnotationTitle(filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt"))
 		outPath, err := markdown.ExportConversation(markdown.ExportOptions{
 			Summary:         sum,
@@ -101,7 +134,7 @@ func (e *Engine) ExportMarkdownOnly(outDir, onlyUUID string, includeThinking boo
 // Push exports local conversations (in strictly read-only mode against ~/.gemini/), updates the
 // Markdown archive, and commits/pushes to the configured Git repository.
 func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
-	if opts.Prune && strings.TrimSpace(opts.OnlyUUID) != "" {
+	if (opts.Prune || opts.PruneIgnored) && strings.TrimSpace(opts.OnlyUUID) != "" {
 		return nil, fmt.Errorf("%s", e.tr().T(i18n.KeySyncPruneWithOnlyErr))
 	}
 
@@ -117,6 +150,12 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 			return nil, err
 		}
 	}
+
+	matcher, err := e.LoadIgnoreMatcher(opts.NoIgnore)
+	if err != nil {
+		return nil, err
+	}
+	projIdx := e.buildProjectIndex()
 
 	tombs, origTombBytes, err := tombstones.Load(e.Cfg.RepoPath)
 	if err != nil {
@@ -152,6 +191,11 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	for i, cid := range targetIDs {
 		e.reportProgressStep(i+1, len(targetIDs), i18n.KeyProgressPushExporting)
 		localSum := localSummaries[cid]
+
+		if matcher.MatchConversation(e.convTargetFromSummary(cid, localSum), projIdx).Action != ignore.ActionInclude {
+			report.FilteredConversations++
+			continue
+		}
 
 		// Zombie protection: do not resurrect a tombstoned conversation unless modified newer or Force.
 		if tomb, ok := workTombs.Conversations[cid]; ok && !opts.Force {
@@ -266,7 +310,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		report.Exported = append(report.Exported, cid)
 	}
 
-	if opts.Prune && strings.TrimSpace(opts.OnlyUUID) == "" {
+	if (opts.Prune || opts.PruneIgnored) && strings.TrimSpace(opts.OnlyUUID) == "" {
 		e.reportProgress(i18n.KeyProgressPushPruning)
 		repoMap, repoIDs, err := e.scanRepoConversations()
 		if err != nil {
@@ -278,17 +322,45 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		}
 		now := time.Now().UTC()
 		for _, cid := range repoIDs {
-			if _, exists := localSet[cid]; exists {
+			if !tombstones.IsSafeSingleSegment(cid) {
 				continue
 			}
-			if !tombstones.IsSafeSingleSegment(cid) {
+			var repoSum *store.SummaryRecord
+			if rc := repoMap[cid]; rc != nil {
+				repoSum = rc.summary
+			}
+			ignoreAct := matcher.MatchConversation(e.convTargetFromSummary(cid, repoSum), projIdx).Action
+
+			// push --prune-ignored removes ONLY repo snapshots of [ignore] items (never out_of_scope),
+			// without touching local files or creating tombstones.
+			if opts.PruneIgnored && ignoreAct == ignore.ActionIgnore {
+				report.PrunedIgnoredConversations = append(report.PrunedIgnoredConversations, cid)
+				if !opts.Pretend {
+					if err := os.RemoveAll(filepath.Join(e.Cfg.RepoPath, "conversations", cid)); err != nil {
+						return nil, fmt.Errorf("remove ignored repo conversation %s: %w", cid, err)
+					}
+					if _, err := markdown.RemoveArchivedConversation(filepath.Join(e.Cfg.RepoPath, "archive"), cid); err != nil {
+						return nil, fmt.Errorf("remove ignored archive %s: %w", cid, err)
+					}
+				}
+				continue
+			}
+
+			if !opts.Prune {
+				continue
+			}
+			// Protect out_of_scope and ignore items from push --prune.
+			if ignoreAct != ignore.ActionInclude {
+				continue
+			}
+			if _, exists := localSet[cid]; exists {
 				continue
 			}
 			report.PrunedConversations = append(report.PrunedConversations, cid)
 			if !opts.Pretend {
 				title := ""
-				if rc := repoMap[cid]; rc != nil && rc.summary != nil {
-					title = rc.summary.Title
+				if repoSum != nil {
+					title = repoSum.Title
 				}
 				workTombs.Conversations[cid] = tombstones.ConversationEntry{
 					DeletedAt: now,
@@ -307,7 +379,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 
 	if strings.TrimSpace(opts.OnlyUUID) == "" {
 		e.reportProgress(i18n.KeyProgressPushCustomizations)
-		custRes, err := customizations.Push(e.customizationOptions(false, opts.Prune, opts.Force, workTombs), opts.Pretend, e.Err)
+		custRes, err := customizations.Push(e.customizationOptions(false, opts.Prune, opts.PruneIgnored, opts.Force, matcher, workTombs), opts.Pretend, e.Err)
 		if err != nil {
 			return nil, fmt.Errorf("export customizations: %w", err)
 		}
@@ -320,18 +392,22 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		filepath.Join(e.Cfg.RepoPath, "projects"),
 		e.Mapper,
 		projects.ExportOptions{
-			MachineName: e.Cfg.MachineName,
-			Prune:       opts.Prune,
-			Force:       opts.Force,
+			MachineName:  e.Cfg.MachineName,
+			Prune:        opts.Prune,
+			PruneIgnored: opts.PruneIgnored,
+			Force:        opts.Force,
 			Pretend:      opts.Pretend,
-			Tombstones:  workTombs,
+			Tombstones:   workTombs,
+			Ignore:       matcher,
 		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("export projects: %w", err)
 	}
 	report.ProjectsExported = projRes.Exported
+	report.FilteredProjects = projRes.Filtered
 	report.PrunedProjects = projRes.Pruned
+	report.PrunedIgnoredProjects = projRes.PrunedIgnored
 
 	if !opts.Pretend {
 		tombChanged, err := workTombs.SaveIfChanged(e.Cfg.RepoPath, origTombBytes)
@@ -341,7 +417,8 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 
 		custChanged := report.Customizations != nil && report.Customizations.ChangedCount() > 0
 		manifestPath := filepath.Join(e.Cfg.RepoPath, "manifest.json")
-		if len(report.Exported) > 0 || report.ProjectsExported > 0 || custChanged || report.PrunedTotal() > 0 || tombChanged || !fileExists(manifestPath) {
+		prunedIgnored := report.PrunedIgnoredTotal()
+		if len(report.Exported) > 0 || report.ProjectsExported > 0 || custChanged || report.PrunedTotal() > 0 || prunedIgnored > 0 || tombChanged || !fileExists(manifestPath) {
 			if err := store.WriteJSONFile(manifestPath, repoManifest{
 				FormatVersion: 1,
 				LastMachine:   e.Cfg.MachineName,
@@ -355,9 +432,19 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 			msg := opts.CommitMessage
 			if strings.TrimSpace(msg) == "" {
 				pruned := report.PrunedTotal()
+				ignoreOnly := false
+				if len(report.Exported) == 0 && report.ProjectsExported == 0 && !custChanged && pruned == 0 && prunedIgnored == 0 {
+					if por, pErr := gitrepo.StatusPorcelain(e.Cfg.RepoPath); pErr == nil && strings.Contains(por, ignore.FileName) {
+						ignoreOnly = true
+					}
+				}
 				switch {
+				case prunedIgnored > 0 && pruned == 0:
+					msg = fmt.Sprintf("agysync: remove %d ignored snapshot(s) from %s", prunedIgnored, e.Cfg.MachineName)
 				case pruned > 0:
 					msg = fmt.Sprintf("agysync: push %d conv(s), prune %d item(s) from %s", len(report.Exported), pruned, e.Cfg.MachineName)
+				case ignoreOnly:
+					msg = fmt.Sprintf("agysync: update %s from %s", ignore.FileName, e.Cfg.MachineName)
 				case len(report.Exported) == 0 && custChanged:
 					msg = fmt.Sprintf("agysync: push customizations from %s", e.Cfg.MachineName)
 				default:

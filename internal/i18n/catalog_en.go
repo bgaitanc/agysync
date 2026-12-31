@@ -19,6 +19,7 @@ Usage:
 Commands:
   init            Create local config.yaml by detecting Antigravity paths and projects
   config          Inspect or update settings in config.yaml (list, get, set, unset)
+  ignore          Manage .agysyncignore scope and ignore rules (init, path, show, check, edit)
   status          Show local vs. repository state (read-only)
   push            Export conversations, generate Markdown, and push changes to GitHub
   pull            Additively import conversations (requires Antigravity to be closed)
@@ -85,8 +86,8 @@ Actions:
   unset <key>           Remove a roots.<name> entry or reset a setting to its default
 
 Supported keys:
-  machine_name, language (en|es|auto), color (auto|always|never), gemini_dir,
-  antigravity_dir, config_dir, repo_path, remote_url, branch, backup_dir,
+  machine_name, tags (comma-separated), language (en|es|auto), color (auto|always|never),
+  gemini_dir, antigravity_dir, config_dir, repo_path, remote_url, branch, backup_dir,
   roots.<name>, sync.include_step_outputs, sync.include_thinking_in_md,
   sync.max_file_size_mb, sync.keep_pre_sync_backups, sync.include_global_rules,
   sync.include_global_skills, sync.include_plugins_manifest, sync.include_mcp_config
@@ -114,12 +115,16 @@ Run "agysync config <action> --help" for action-specific details.`,
 
 	// status command
 	KeyStatusUsageHeader:    "Usage: agysync status [options]\n\nShow local vs. repository state (read-only).",
+	KeyStatusFlagNoIgnore:   "Bypass .agysyncignore rules for this run",
 	KeyStatusMachine:        "Machine: %s (%s)",
 	KeyStatusConfig:         "Config: %s",
 	KeyStatusRepoData:       "Data repo: %s (initialized: %v)",
+	KeyStatusIgnoreFiles:    "Ignore rules: repo=%v | local=%v",
 	KeyStatusAgyRunning:     "Antigravity status: RUNNING (%s)",
 	KeyStatusAgyClosed:      "Antigravity status: closed",
 	KeyStatusSummary:        "Summary: %d local | %d in repo | %d synced",
+	KeyStatusFiltered:       "  Filtered by .agysyncignore: %d conversation(s), %d project(s), %d skill(s), %d customization file(s)",
+	KeyStatusStaleIgnored:   "  [WARN] %d [ignore] item(s) still have older snapshots in the repo (%d conv, %d project, %d customization). Run 'agysync push --prune-ignored -p' to preview removal.",
 	KeyStatusEnabled:        "enabled",
 	KeyStatusDisabled:       "disabled",
 	KeyStatusCustomizations: "Customizations: %d local rule(s) / %d in repo | %d local skill(s) / %d in repo | %d plugin(s) | mcp_config=%s",
@@ -139,12 +144,17 @@ Run "agysync config <action> --help" for action-specific details.`,
 	KeyPushFlagNoGitPush:   "Commit locally in repo_path without running git push",
 	KeyPushFlagIncThinking: "Include reasoning blocks in exported .md files",
 	KeyPushFlagForce:       "Re-export even if nothing changed",
-	KeyPushFlagPrune:       "Remove items deleted locally from the sync repo and record tombstones (incompatible with --only)",
-	KeyPushFlagMessage:     "Custom Git commit message",
-	KeyPushErr:             "Push error: %v",
-	KeyPushGitCommitHint:   "Hint: make sure Git user.name and user.email are configured in repo_path or globally.",
-	KeyPushCompleted:       "%sPush completed: %d exported, %d unchanged, %d project(s) updated.",
-	KeyPushPruned:          "%sPruned from repo: %d conversation(s), %d project(s), %d skill(s), %d customization file(s)",
+	KeyPushFlagPrune:         "Remove items deleted locally from the sync repo and record tombstones (incompatible with --only)",
+	KeyPushFlagPruneIgnored:  "Remove old repo snapshots of [ignore] items without touching local files or tombstones (incompatible with --only)",
+	KeyPushFlagNoIgnore:      "Bypass .agysyncignore rules for this run",
+	KeyPushFlagMessage:       "Custom Git commit message",
+	KeyPushErr:               "Push error: %v",
+	KeyPushGitCommitHint:     "Hint: make sure Git user.name and user.email are configured in repo_path or globally.",
+	KeyPushCompleted:         "%sPush completed: %d exported, %d unchanged, %d project(s) updated.",
+	KeyPushFiltered:          "%sFiltered by .agysyncignore: %d conversation(s), %d project(s), %d skill(s), %d customization file(s)",
+	KeyPushPruned:            "%sPruned from repo: %d conversation(s), %d project(s), %d skill(s), %d customization file(s)",
+	KeyPushPrunedIgnored:     "%sRemoved [ignore] snapshot(s) from repo: %d conversation(s), %d project(s), %d skill(s), %d customization file(s)",
+	KeyPushPrunedIgnoredHint: "Note: local files were kept and no tombstones were created. Earlier Git commits still contain previous versions.",
 	KeyPushCustomizations:  "%sCustomizations: %d rule(s), %d skill file(s), plugins-manifest=%v, mcp=%v",
 	KeyPushGitStatus:       "Git commit: %v | Git push: %v",
 	KeyPushUnmappedURIs:    "[WARN] Some paths did not match any entry in 'roots' (config.yaml):",
@@ -157,10 +167,14 @@ Run "agysync config <action> --help" for action-specific details.`,
 	KeyPullFlagForceOver:        "Overwrite even when the local version is newer",
 	KeyPullFlagRefreshHub:       "Remove agyhub_summaries_proto.pb (backed up first) to rebuild UI cache",
 	KeyPullFlagPrune:            "Propagate deletions recorded in deletions.json to this machine (protects unpushed local items)",
+	KeyPullFlagPruneIgnored:     "Remove local copies of out-of-scope ([only]/[exclude]) items after pre-sync backup (never removes [ignore] items)",
+	KeyPullFlagNoIgnore:         "Bypass .agysyncignore rules for this run",
 	KeyPullErr:                  "Pull error: %v",
 	KeyPullBackupCreated:        "Pre-sync backup created at: %s",
 	KeyPullSummary:              "%sPull summary: %d new, %d updated, %d skipped.",
+	KeyPullFiltered:             "%sFiltered by .agysyncignore: %d conversation(s), %d project(s), %d customization(s)",
 	KeyPullPruned:               "%sPruned locally: %d conversation(s), %d project(s), %d customization(s)",
+	KeyPullPrunedIgnored:        "%sRemoved out-of-scope locally (--prune-ignored): %d conversation(s), %d project(s), %d customization(s)",
 	KeyPullNewProjects:          "%sNew projects: %d",
 	KeyPullDedupProjects:        "%sDeduplicated projects (reusing local ID): %d",
 	KeyPullRenamedProjects:      "%sRenamed projects: %d",
@@ -195,11 +209,57 @@ Run "agysync config <action> --help" for action-specific details.`,
 	KeyMergeErrProjectAmbiguous: "selector %q matches %d projects (%s); specify more characters or the full ID",
 	KeyMergeErrSameProject:     "source and target refer to the same project (%s)",
 
+	// ignore command
+	KeyIgnoreUsageHeader: `Usage: agysync ignore <action> [options]
+
+Manage shared (repo) and optional local .agysyncignore rules.
+
+Actions:
+  init      Create a commented .agysyncignore template
+  path      Print the exact path to .agysyncignore (raw stdout)
+  show      Display the active environment and parsed rules with line numbers
+  check     Evaluate which rule matches each project, conversation, skill, or file
+  edit      Open .agysyncignore in $VISUAL/$EDITOR and validate syntax on exit
+
+Run "agysync ignore <action> --help" for action-specific options.`,
+	KeyIgnoreInitUsageHeader:  "Usage: agysync ignore init [options]\n\nCreate a commented .agysyncignore template in the repo or local config dir.",
+	KeyIgnorePathUsageHeader:  "Usage: agysync ignore path [options]\n\nPrint the resolved path to the shared or local .agysyncignore file.",
+	KeyIgnoreShowUsageHeader:  "Usage: agysync ignore show [options]\n\nDisplay the effective environment and active rules with file:line numbers.",
+	KeyIgnoreCheckUsageHeader: "Usage: agysync ignore check [options] [filter...]\n\nEvaluate .agysyncignore rules across projects, conversations, skills, and files.\nUse --os, --machine, or --tag to simulate another environment.",
+	KeyIgnoreEditUsageHeader:  "Usage: agysync ignore edit [options]\n\nOpen .agysyncignore in $VISUAL or $EDITOR and validate syntax on exit.",
+	KeyIgnoreUnknownAction:    "Unknown ignore action: %q",
+	KeyIgnoreFlagLocal:        "Target the optional local .agysyncignore next to config.yaml (never pushed to Git)",
+	KeyIgnoreFlagForce:        "Overwrite an existing .agysyncignore file",
+	KeyIgnoreFlagOS:           "Simulate an operating system (linux, macos/darwin, windows/win, freebsd, openbsd, netbsd, dragonfly)",
+	KeyIgnoreFlagMachine:      "Simulate a machine_name value",
+	KeyIgnoreFlagTag:          "Simulate machine tag(s) (comma-separated or repeatable)",
+	KeyIgnoreFlagAll:          "Show included items as well as filtered/ignored items",
+	KeyIgnoreArgsErr:          "unexpected positional argument(s) for ignore %s",
+	KeyIgnoreFileExists:       "File %s already exists. Use --force to overwrite.",
+	KeyIgnoreCreated:          "Created template: %s",
+	KeyIgnoreNotFound:         "No .agysyncignore file found at %s (run 'agysync ignore init%s' to create one)",
+	KeyIgnoreEnvHeader:        "Environment: os=%s | families=%s | machine=%s | tags=%s",
+	KeyIgnoreFileHeader:       "Rules file: %s (%d rule(s))",
+	KeyIgnoreNoRules:          "No active .agysyncignore rules found.",
+	KeyIgnoreCheckHeader:      "Evaluating %d rule(s) for os=%s machine=%s tags=%s:",
+	KeyIgnoreCheckNoMatches:   "No items matched the filter (use --all to include unaffected items).",
+	KeyIgnoreCheckStaleHint:   "[WARN] %d [ignore] item(s) still exist in the repo ([in-repo]). Run 'agysync push --prune-ignored -p' to preview removal.",
+	KeyIgnoreInvalidOS:        "unsupported OS %q (supported: linux, macos/darwin, windows/win, freebsd, openbsd, netbsd, dragonfly, solaris, illumos, aix, plan9, android)",
+	KeyIgnoreEditValidated:    "Syntax valid: %s (%d rule(s))",
+	KeyIgnoreEditInvalid:      "Syntax error after editing: %v",
+	KeyIgnoreEditErr:          "Error launching editor %q: %v",
+	KeyIgnoreActionOutOfScope: "out of scope for this environment",
+	KeyIgnoreActionIgnore:     "ignored everywhere ([ignore])",
+	KeyIgnoreActionInclude:    "included",
+	KeyIgnoreInheritedFrom:    "inherited from %s",
+	KeyIgnoreInRepoTag:        "[in-repo]",
+
 	// export-md command
 	KeyExportUsageHeader:     "Usage: agysync export-md [options]\n\nExport local conversations to readable Markdown files.",
 	KeyExportFlagOut:         "Output directory for Markdown files",
 	KeyExportFlagOnly:        "Export only one UUID (or unique prefix)",
 	KeyExportFlagIncThinking: "Include reasoning blocks",
+	KeyExportFlagNoIgnore:    "Bypass .agysyncignore rules for this run",
 	KeyExportErr:             "Error exporting Markdown: %v",
 	KeyExportDone:            "Exported %d Markdown file(s) to %s",
 
@@ -240,6 +300,9 @@ Run "agysync config <action> --help" for action-specific details.`,
 	KeyDoctorConvDBCorrupt: "corrupt DB %s: %v",
 	KeyDoctorConvDBOK:      "SQLite conversations verified: %d/%d intact",
 	KeyDoctorCustOK:        "global customizations: rules=%v | skills=%d (%s) | plugins=%d | mcp_config=%s",
+	KeyDoctorIgnoreOK:      ".agysyncignore valid (%s): %s (%d rule(s))",
+	KeyDoctorIgnoreErr:     ".agysyncignore invalid (%s): %v",
+	KeyDoctorIgnoreMissing: ".agysyncignore (%s): not configured (%s)",
 	KeyDoctorRemoteErr:     "Git remote unreachable (%s): %v",
 	KeyDoctorRemoteOK:      "GitHub remote connection verified (%s)",
 	KeyDoctorNoOrigin:      "local repo has no 'origin' remote: %s",
@@ -259,7 +322,7 @@ Run "agysync config <action> --help" for action-specific details.`,
 	KeySyncCreateBackupErr:     "create pre-sync backup: %w",
 	KeySyncUUIDNotFound:        "no conversation found matching %q",
 	KeySyncUUIDAmbiguous:       "prefix %q matches %d conversations (%s); specify more characters",
-	KeySyncPruneWithOnlyErr:    "--prune cannot be combined with --only",
+	KeySyncPruneWithOnlyErr:    "--prune / --prune-ignored cannot be combined with --only",
 	KeySyncBrainOversized:      "[warn] skipped oversized file (%.1f MB > limit): %s",
 	KeySyncReasonNew:           "new conversation",
 	KeySyncReasonForced:        "forced (--force-overwrite)",

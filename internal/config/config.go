@@ -65,6 +65,7 @@ func (s SyncOptions) MCPConfigEnabled() bool {
 // Config holds the machine-local settings for agysync (never committed to the data repo).
 type Config struct {
 	MachineName    string            `yaml:"machine_name"`
+	Tags           []string          `yaml:"tags,omitempty"`
 	Language       string            `yaml:"language,omitempty"`
 	Color          string            `yaml:"color,omitempty"`
 	GeminiDir      string            `yaml:"gemini_dir,omitempty"`
@@ -76,6 +77,38 @@ type Config struct {
 	BackupDir      string            `yaml:"backup_dir"`
 	Roots          map[string]string `yaml:"roots"`
 	Sync           SyncOptions       `yaml:"sync"`
+	ConfigPath     string            `yaml:"-"`
+}
+
+var tagNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// NormalizeTags validates, lowercases, trims, and deduplicates machine profile tags.
+func NormalizeTags(tags []string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range tags {
+		t := strings.ToLower(strings.TrimSpace(raw))
+		if t == "" {
+			continue
+		}
+		if !tagNameRe.MatchString(t) {
+			return nil, fmt.Errorf("%w: invalid tag %q (use letters, digits, '-' or '_')", ErrInvalidValue, raw)
+		}
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// LocalIgnorePath returns the optional local .agysyncignore path next to config.yaml.
+func LocalIgnorePath(cfg *Config) string {
+	if cfg == nil || strings.TrimSpace(cfg.ConfigPath) == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(cfg.ConfigPath), ".agysyncignore")
 }
 
 // DefaultConfigPath returns the per-OS configuration file path.
@@ -165,6 +198,19 @@ func ApplyDefaults(cfg *Config) error {
 	if strings.TrimSpace(cfg.MachineName) == "" {
 		cfg.MachineName = def.MachineName
 	}
+	if len(cfg.Tags) > 0 {
+		seen := map[string]bool{}
+		var norm []string
+		for _, t := range cfg.Tags {
+			t = strings.ToLower(strings.TrimSpace(t))
+			if t == "" || seen[t] {
+				continue
+			}
+			seen[t] = true
+			norm = append(norm, t)
+		}
+		cfg.Tags = norm
+	}
 	if strings.TrimSpace(cfg.Language) == "" {
 		cfg.Language = def.Language
 	}
@@ -231,6 +277,7 @@ func Load(path string) (*Config, error) {
 	if err := ApplyDefaults(&cfg); err != nil {
 		return nil, err
 	}
+	cfg.ConfigPath = path
 	return &cfg, nil
 }
 
@@ -279,6 +326,7 @@ func Save(path string, cfg *Config) error {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("write config %q: %w", path, err)
 	}
+	cfg.ConfigPath = path
 	return nil
 }
 

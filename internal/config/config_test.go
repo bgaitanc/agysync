@@ -243,14 +243,17 @@ func TestKeyListGetSetUnset(t *testing.T) {
 	}
 
 	entries := ListEntries(cfg)
-	if len(entries) != 20 { // 10 scalars + 2 roots + 8 sync
-		t.Fatalf("expected 20 entries, got %d: %+v", len(entries), entries)
+	if len(entries) != 21 { // 11 scalars + 2 roots + 8 sync
+		t.Fatalf("expected 21 entries, got %d: %+v", len(entries), entries)
 	}
 	if entries[0].Key != "machine_name" || entries[0].Value != "initial-box" {
 		t.Fatalf("unexpected first entry: %+v", entries[0])
 	}
-	if entries[10].Key != "roots.home" || entries[11].Key != "roots.work" {
-		t.Fatalf("expected sorted roots entries at [10..11], got %+v %+v", entries[10], entries[11])
+	if entries[1].Key != "tags" || entries[1].Value != "" {
+		t.Fatalf("unexpected tags entry: %+v", entries[1])
+	}
+	if entries[11].Key != "roots.home" || entries[12].Key != "roots.work" {
+		t.Fatalf("expected sorted roots entries at [11..12], got %+v %+v", entries[11], entries[12])
 	}
 	if entries[len(entries)-1].Key != "sync.include_mcp_config" || entries[len(entries)-1].Value != "false" {
 		t.Fatalf("unexpected last entry: %+v", entries[len(entries)-1])
@@ -263,6 +266,7 @@ func TestKeyListGetSetUnset(t *testing.T) {
 		want string
 	}{
 		{"machine_name", "  renamed-box  ", "renamed-box"},
+		{"tags", " Work, desktop, WORK ", "work,desktop"},
 		{"language", "ES-mx", "es"},
 		{"color", "Y", "always"},
 		{"gemini_dir", filepath.Join(tmp, "alt-gemini"), filepath.Join(tmp, "alt-gemini")},
@@ -328,6 +332,12 @@ func TestKeyListGetSetUnset(t *testing.T) {
 	if _, newVal, err := UnsetValue(reloaded, "language"); err != nil || newVal != "auto" {
 		t.Fatalf("UnsetValue(language) = (%q, %v), want auto", newVal, err)
 	}
+	if removed, newVal, err := UnsetValue(reloaded, "tags"); err != nil || removed || newVal != "" {
+		t.Fatalf("UnsetValue(tags) = (%v, %q, %v), want (false, \"\", nil)", removed, newVal, err)
+	}
+	if got := LocalIgnorePath(reloaded); got != filepath.Join(filepath.Dir(cfgPath), ".agysyncignore") {
+		t.Fatalf("LocalIgnorePath = %q, want %q", got, filepath.Join(filepath.Dir(cfgPath), ".agysyncignore"))
+	}
 	if _, newVal, err := UnsetValue(reloaded, "color"); err != nil || newVal != "auto" {
 		t.Fatalf("UnsetValue(color) = (%q, %v), want auto", newVal, err)
 	}
@@ -369,6 +379,7 @@ func TestKeyValidationErrors(t *testing.T) {
 		{"set", "roots.bad/name", "/tmp", ErrInvalidRootName},
 		{"set", "roots.ok", "   ", ErrInvalidValue},
 		{"set", "machine_name", "", ErrInvalidValue},
+		{"set", "tags", "bad tag", ErrInvalidValue},
 		{"set", "remote_url", "  ", ErrInvalidValue},
 		{"set", "branch", "my branch", ErrInvalidValue},
 		{"set", "language", "fr", ErrInvalidValue},

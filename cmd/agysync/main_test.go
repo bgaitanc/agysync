@@ -952,3 +952,149 @@ func TestCLIMergeProjects(t *testing.T) {
 		t.Fatalf("merge-projects --help -l es failed: code=%d err=%q", code, errOut.String())
 	}
 }
+
+func TestIgnoreSubcommandCLIAndDoctor(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "cfg", "config.yaml")
+	agyDir := filepath.Join(tmp, "gemini", "antigravity")
+	cfgDir := filepath.Join(tmp, "gemini", "config")
+	repoDir := filepath.Join(tmp, "repo")
+	backDir := filepath.Join(tmp, "backups")
+	for _, d := range []string{agyDir, filepath.Join(cfgDir, "projects"), filepath.Join(cfgDir, "skills", "linux-pkg"), repoDir, backDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "skills", "linux-pkg", "SKILL.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	proj := `{"id":"proj-lin","name":"linux-tools","projectResources":{"resources":[{"folderUri":"file:///home/user/work/linux-tools"}]},"permissionGrants":{"v2Migrated":true},"settings":{}}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "projects", "proj-lin.json"), []byte(proj), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		MachineName:    "cli-box",
+		Tags:           []string{"personal"},
+		Language:       "en",
+		Color:          "auto",
+		GeminiDir:      filepath.Join(tmp, "gemini"),
+		AntigravityDir: agyDir,
+		ConfigDir:      cfgDir,
+		RepoPath:       repoDir,
+		BackupDir:      backDir,
+		Roots:          map[string]string{"work": "/home/user/work"},
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+
+	// ignore path must be raw even when --color always.
+	if code := run([]string{"ignore", "path", "-c", cfgPath, "--color", "always"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("ignore path failed: code=%d err=%q", code, errOut.String())
+	}
+	wantRepoIgnore := filepath.Join(repoDir, ".agysyncignore")
+	if strings.TrimSpace(out.String()) != wantRepoIgnore || strings.Contains(out.String(), "\x1b[") {
+		t.Fatalf("ignore path must be raw %q, got %q", wantRepoIgnore, out.String())
+	}
+
+	// ignore path --local.
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"ignore", "path", "-L", "-c", cfgPath, "--color", "always"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("ignore path -L failed: code=%d err=%q", code, errOut.String())
+	}
+	wantLocalIgnore := filepath.Join(filepath.Dir(cfgPath), ".agysyncignore")
+	if strings.TrimSpace(out.String()) != wantLocalIgnore || strings.Contains(out.String(), "\x1b[") {
+		t.Fatalf("ignore path -L must be raw %q, got %q", wantLocalIgnore, out.String())
+	}
+
+	// ignore init (repo & local).
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"ignore", "init", "-c", cfgPath, "-l", "en"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("ignore init failed: code=%d err=%q", code, errOut.String())
+	}
+	if code := run([]string{"ignore", "init", "-L", "-c", cfgPath, "-l", "es"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("ignore init -L failed: code=%d err=%q", code, errOut.String())
+	}
+
+	// Write active rules and verify ignore show & check across simulated OSes.
+	rules := "[only:linux]\nproject:linux-tools\nskill:linux-pkg\n"
+	if err := os.WriteFile(wantRepoIgnore, []byte(rules), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"ignore", "show", "-c", cfgPath, "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("ignore show failed: code=%d err=%q", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "project:linux-tools") || !strings.Contains(out.String(), "personal") {
+		t.Fatalf("unexpected ignore show output: %q", out.String())
+	}
+
+	// Simulated windows & freebsd check with StripANSI parity.
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"ignore", "check", "-s", "windows", "-c", cfgPath, "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("ignore check -s windows failed: code=%d err=%q", code, errOut.String())
+	}
+	plainChk := out.String()
+	if !strings.Contains(plainChk, "[out_of_scope]") || !strings.Contains(plainChk, "linux-tools") || !strings.Contains(plainChk, "linux-pkg") {
+		t.Fatalf("unexpected ignore check windows output: %q", plainChk)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"ignore", "check", "-s", "windows", "-c", cfgPath, "--color", "always"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("ignore check colored failed: code=%d err=%q", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "\x1b[") || ui.StripANSI(out.String()) != plainChk {
+		t.Fatalf("colored ignore check StripANSI mismatch")
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"ignore", "check", "-s", "freebsd", "-c", cfgPath, "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("ignore check -s freebsd failed: code=%d err=%q", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "os=freebsd") || !strings.Contains(out.String(), "[out_of_scope]") {
+		t.Fatalf("unexpected ignore check freebsd output: %q", out.String())
+	}
+
+	// Doctor validates valid .agysyncignore, then fails on invalid syntax.
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"doctor", "-c", cfgPath, "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("doctor valid .agysyncignore failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), ".agysyncignore valid (repo)") {
+		t.Fatalf("expected doctor .agysyncignore valid message, got %q", out.String())
+	}
+
+	if err := os.WriteFile(wantRepoIgnore, []byte("[only:linx]\nproject:a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"doctor", "-c", cfgPath, "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 1 {
+		t.Fatalf("expected doctor exit 1 on invalid .agysyncignore, got %d out=%q", code, out.String())
+	}
+	if !strings.Contains(out.String(), ".agysyncignore invalid (repo)") {
+		t.Fatalf("expected doctor .agysyncignore invalid message, got %q", out.String())
+	}
+
+	// config set/get/unset tags round-trip.
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"config", "set", "tags", "work,laptop", "-c", cfgPath}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("config set tags failed: code=%d err=%q", code, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"config", "get", "tags", "-c", cfgPath}, strings.NewReader(""), &out, &errOut); code != 0 || strings.TrimSpace(out.String()) != "work,laptop" {
+		t.Fatalf("config get tags failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+}

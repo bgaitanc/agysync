@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -19,6 +20,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/customizations"
 	"github.com/bgaitanc/agysync/internal/gitrepo"
 	"github.com/bgaitanc/agysync/internal/i18n"
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/pathmap"
 	"github.com/bgaitanc/agysync/internal/safety"
 	"github.com/bgaitanc/agysync/internal/store"
@@ -159,6 +161,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		return cmdInit(opts, subArgs, in, out, errOut, tr, outStyle, errStyle)
 	case "config":
 		return cmdConfig(opts, subArgs, out, errOut, tr, outStyle, errStyle)
+	case "ignore":
+		return cmdIgnore(opts, subArgs, in, out, errOut, tr, outStyle, errStyle)
 	case "status":
 		return cmdStatus(opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "push":
@@ -798,7 +802,10 @@ func formatConfigKeyError(err error, key string, tr *i18n.Translator) string {
 }
 
 func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
-	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("status", i18n.KeyStatusUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, nil)
+	var noIgnore *bool
+	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("status", i18n.KeyStatusUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		noIgnore = fs.BoolP("no-ignore", "I", false, tr.T(i18n.KeyStatusFlagNoIgnore))
+	})
 	if done {
 		return code
 	}
@@ -816,7 +823,7 @@ func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	attachSpinner(eng, sp, errOut, errStyle)
 	sp.Start(tr.T(i18n.KeyProgressStatusStarting))
 
-	rep, err := eng.Status()
+	rep, err := eng.StatusWithOptions(syncer.StatusOptions{NoIgnore: *noIgnore})
 	sp.Stop()
 	if err != nil {
 		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
@@ -826,6 +833,9 @@ func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusMachine, outStyle.Bold(cfg.MachineName), outStyle.Dim(runtime.GOOS))))
 	fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusConfig, outStyle.Path(cfgPath))))
 	fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusRepoData, outStyle.Path(cfg.RepoPath), outStyle.Bool(rep.RepoExists))))
+	if rep.RepoIgnoreExists || rep.LocalIgnoreExists {
+		fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusIgnoreFiles, outStyle.Bool(rep.RepoIgnoreExists), outStyle.Bool(rep.LocalIgnoreExists))))
+	}
 	if rep.Running != nil {
 		fmt.Fprintln(out, outStyle.StatusLine(tr.T(i18n.KeyStatusAgyRunning, rep.Running.FormatReason(tr)), outStyle.BoldYellow))
 	} else {
@@ -833,6 +843,12 @@ func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyStatusSummary, rep.LocalCount, rep.RepoCount, rep.SyncedCount)))
+	if rep.FilteredConvs > 0 || rep.FilteredProjects > 0 || rep.FilteredSkills > 0 || rep.FilteredFiles > 0 {
+		fmt.Fprintln(out, outStyle.Dim(tr.T(i18n.KeyStatusFiltered, rep.FilteredConvs, rep.FilteredProjects, rep.FilteredSkills, rep.FilteredFiles)))
+	}
+	if stale := rep.StaleIgnoredTotal(); stale > 0 {
+		fmt.Fprintln(out, outStyle.WarnLine(tr.T(i18n.KeyStatusStaleIgnored, stale, rep.StaleIgnoredConvs, rep.StaleIgnoredProjects, rep.StaleIgnoredCust)))
+	}
 	if c := rep.Customizations; c != nil {
 		mcpState := outStyle.Dim(tr.T(i18n.KeyStatusDisabled))
 		if c.MCPEnabled {
@@ -866,11 +882,13 @@ func cmdStatus(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 
 func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var only, msg *string
-	var pretend, noGitPush, includeThinking, force, prune *bool
+	var pretend, noGitPush, includeThinking, force, prune, pruneIgnored, noIgnore *bool
 	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("push", i18n.KeyPushUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		only = fs.StringP("only", "o", "", tr.T(i18n.KeyPushFlagOnly))
 		pretend = fs.BoolP("pretend", "p", false, tr.T(i18n.KeyPushFlagPretend))
 		prune = fs.BoolP("prune", "P", false, tr.T(i18n.KeyPushFlagPrune))
+		pruneIgnored = fs.Bool("prune-ignored", false, tr.T(i18n.KeyPushFlagPruneIgnored))
+		noIgnore = fs.BoolP("no-ignore", "I", false, tr.T(i18n.KeyPushFlagNoIgnore))
 		noGitPush = fs.BoolP("no-git-push", "G", false, tr.T(i18n.KeyPushFlagNoGitPush))
 		includeThinking = fs.BoolP("include-thinking", "t", false, tr.T(i18n.KeyPushFlagIncThinking))
 		force = fs.BoolP("force", "f", false, tr.T(i18n.KeyPushFlagForce))
@@ -901,6 +919,8 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 		IncludeThinking: *includeThinking,
 		Force:           *force,
 		Prune:           *prune,
+		PruneIgnored:    *pruneIgnored,
+		NoIgnore:        *noIgnore,
 		CommitMessage:   *msg,
 	})
 	sp.Stop()
@@ -920,6 +940,39 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 	if c := rep.Customizations; c != nil {
 		fmt.Fprintln(out, prefix+outStyle.LabelLine(tr.T(i18n.KeyPushCustomizations,
 			"", c.RulesExported, c.SkillFilesExported, outStyle.Bool(c.PluginsManifestUpdated), outStyle.Bool(c.MCPExported))))
+	}
+	filtSkills, filtFiles := 0, 0
+	if c := rep.Customizations; c != nil {
+		filtSkills = c.FilteredSkills
+		filtFiles = c.FilteredFiles
+	}
+	if rep.FilteredConversations > 0 || rep.FilteredProjects > 0 || filtSkills > 0 || filtFiles > 0 {
+		fmt.Fprintln(out, prefix+outStyle.Dim(tr.T(i18n.KeyPushFiltered,
+			"", rep.FilteredConversations, rep.FilteredProjects, filtSkills, filtFiles)))
+	}
+	if rep.PrunedIgnoredTotal() > 0 {
+		ignSkills, ignFiles := 0, 0
+		if c := rep.Customizations; c != nil {
+			ignSkills = len(c.PrunedIgnoredSkills)
+			ignFiles = len(c.PrunedIgnoredFiles)
+		}
+		fmt.Fprintln(out, prefix+outStyle.BoldMagenta(tr.T(i18n.KeyPushPrunedIgnored,
+			"", len(rep.PrunedIgnoredConversations), len(rep.PrunedIgnoredProjects), ignSkills, ignFiles)))
+		for _, id := range rep.PrunedIgnoredConversations {
+			fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldMagenta("-"), outStyle.Tag("conv", outStyle.BoldMagenta), outStyle.ID(id))
+		}
+		for _, id := range rep.PrunedIgnoredProjects {
+			fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldMagenta("-"), outStyle.Tag("project", outStyle.BoldMagenta), outStyle.ID(id))
+		}
+		if c := rep.Customizations; c != nil {
+			for _, s := range c.PrunedIgnoredSkills {
+				fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldMagenta("-"), outStyle.Tag("skill", outStyle.BoldMagenta), outStyle.Magenta(s))
+			}
+			for _, f := range c.PrunedIgnoredFiles {
+				fmt.Fprintf(out, "  %s %s %s\n", outStyle.BoldMagenta("-"), outStyle.Tag("file", outStyle.BoldMagenta), outStyle.Magenta(f))
+			}
+		}
+		fmt.Fprintln(out, outStyle.Yellow(tr.T(i18n.KeyPushPrunedIgnoredHint)))
 	}
 	if rep.PrunedTotal() > 0 {
 		prunedSkills, prunedFiles := 0, 0
@@ -959,11 +1012,13 @@ func cmdPush(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 
 func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var only *string
-	var pretend, noBackup, forceOverwrite, refreshHubCache, prune *bool
+	var pretend, noBackup, forceOverwrite, refreshHubCache, prune, pruneIgnored, noIgnore *bool
 	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("pull", i18n.KeyPullUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		only = fs.StringP("only", "o", "", tr.T(i18n.KeyPullFlagOnly))
 		pretend = fs.BoolP("pretend", "p", false, tr.T(i18n.KeyPullFlagPretend))
 		prune = fs.BoolP("prune", "P", false, tr.T(i18n.KeyPullFlagPrune))
+		pruneIgnored = fs.Bool("prune-ignored", false, tr.T(i18n.KeyPullFlagPruneIgnored))
+		noIgnore = fs.BoolP("no-ignore", "I", false, tr.T(i18n.KeyPullFlagNoIgnore))
 		noBackup = fs.BoolP("no-backup", "B", false, tr.T(i18n.KeyPullFlagNoBackup))
 		forceOverwrite = fs.BoolP("force-overwrite", "f", false, tr.T(i18n.KeyPullFlagForceOver))
 		refreshHubCache = fs.BoolP("refresh-hub-cache", "r", false, tr.T(i18n.KeyPullFlagRefreshHub))
@@ -993,6 +1048,8 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 		ForceOverwrite:  *forceOverwrite,
 		RefreshHubCache: *refreshHubCache,
 		Prune:           *prune,
+		PruneIgnored:    *pruneIgnored,
+		NoIgnore:        *noIgnore,
 	})
 	sp.Stop()
 	if err != nil {
@@ -1009,20 +1066,35 @@ func cmdPull(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Tra
 	}
 	fmt.Fprintln(out, prefix+outStyle.BoldGreen(tr.T(i18n.KeyPullSummary, "", rep.ImportedCount, rep.UpdatedCount, rep.SkippedCount)))
 
-	custPruned := 0
+	custPruned, custPrunedIgn, custFilt := 0, 0, 0
 	if rep.Customizations != nil {
 		custPruned = rep.Customizations.PrunedCount
+		custPrunedIgn = rep.Customizations.PrunedIgnoredCount
+		custFilt = rep.Customizations.FilteredCount
 	}
-	projPruned := 0
+	projPruned, projPrunedIgn, projFilt := 0, 0, 0
 	if rep.ProjectPlan != nil {
+		projFilt = len(rep.ProjectPlan.FilteredProjects)
+		projPrunedIgn = len(rep.ProjectPlan.PrunedIgnoredProjects)
 		for _, p := range rep.ProjectPlan.PrunedProjects {
 			if !p.SkippedLocalNewer {
 				projPruned++
 			}
 		}
 	}
+	if rep.FilteredCount > 0 || projFilt > 0 || custFilt > 0 {
+		fmt.Fprintln(out, prefix+outStyle.Dim(tr.T(i18n.KeyPullFiltered, "", rep.FilteredCount, projFilt, custFilt)))
+	}
 	if rep.PrunedCount > 0 || projPruned > 0 || custPruned > 0 {
 		fmt.Fprintln(out, prefix+outStyle.BoldRed(tr.T(i18n.KeyPullPruned, "", rep.PrunedCount, projPruned, custPruned)))
+	}
+	if rep.PrunedIgnoredCount > 0 || projPrunedIgn > 0 || custPrunedIgn > 0 {
+		fmt.Fprintln(out, prefix+outStyle.BoldRed(tr.T(i18n.KeyPullPrunedIgnored, "", rep.PrunedIgnoredCount, projPrunedIgn, custPrunedIgn)))
+		if rep.ProjectPlan != nil {
+			for _, p := range rep.ProjectPlan.PrunedIgnoredProjects {
+				fmt.Fprintf(out, "  %s %s %s %s\n", outStyle.ActionTag("prune_ignored"), outStyle.Tag("project", outStyle.BoldRed), outStyle.Red(p.Name), outStyle.Dim("("+p.ID+")"))
+			}
+		}
 	}
 
 	if rep.ProjectPlan != nil {
@@ -1230,11 +1302,12 @@ func cmdMergeProjects(opts globalOpts, args []string, out, errOut io.Writer, tr 
 
 func cmdExportMD(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
 	var outDir, only *string
-	var includeThinking *bool
+	var includeThinking, noIgnore *bool
 	_, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("export-md", i18n.KeyExportUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
 		outDir = fs.StringP("out", "d", "./agysync-markdown-export", tr.T(i18n.KeyExportFlagOut))
 		only = fs.StringP("only", "o", "", tr.T(i18n.KeyExportFlagOnly))
 		includeThinking = fs.BoolP("include-thinking", "t", false, tr.T(i18n.KeyExportFlagIncThinking))
+		noIgnore = fs.BoolP("no-ignore", "I", false, tr.T(i18n.KeyExportFlagNoIgnore))
 	})
 	if done {
 		return code
@@ -1269,7 +1342,7 @@ func cmdExportMD(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n
 	attachSpinner(eng, sp, errOut, errStyle)
 	sp.Start(tr.T(i18n.KeyProgressExportStarting))
 
-	paths, err := eng.ExportMarkdownOnly(*outDir, *only, *includeThinking)
+	paths, err := eng.ExportMarkdownWithOptions(*outDir, *only, *includeThinking, *noIgnore)
 	sp.Stop()
 	if err != nil {
 		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyExportErr, err)))
@@ -1490,6 +1563,40 @@ func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 			custSt.LocalRules, len(custSt.LocalSkills), strings.Join(custSt.LocalSkills, ", "), custSt.PluginsCount, mcpMode)
 	}
 
+	// Validate shared and optional local .agysyncignore files.
+	repoIgnorePath := filepath.Join(cfg.RepoPath, ignore.FileName)
+	localIgnorePath := config.LocalIgnorePath(cfg)
+	env := ignore.NewEnv(runtime.GOOS, cfg.MachineName, cfg.Tags)
+	for _, ig := range []struct {
+		scope string
+		path  string
+	}{
+		{"repo", repoIgnorePath},
+		{"local", localIgnorePath},
+	} {
+		if ig.path == "" {
+			continue
+		}
+		if _, stErr := os.Stat(ig.path); stErr != nil {
+			if os.IsNotExist(stErr) {
+				okf(i18n.KeyDoctorIgnoreMissing, ig.scope, ig.path)
+			}
+			continue
+		}
+		var m *ignore.Matcher
+		var igErr error
+		if ig.scope == "repo" {
+			m, igErr = ignore.LoadFiles(ig.path, "", env)
+		} else {
+			m, igErr = ignore.LoadFiles("", ig.path, env)
+		}
+		if igErr != nil {
+			errf(i18n.KeyDoctorIgnoreErr, ig.scope, igErr)
+		} else {
+			okf(i18n.KeyDoctorIgnoreOK, ig.scope, ig.path, m.RuleCount())
+		}
+	}
+
 	// Check repo remote connectivity if initialized.
 	if _, err := os.Stat(filepath.Join(cfg.RepoPath, ".git")); err == nil {
 		if gitrepo.HasRemote(cfg.RepoPath, "origin") {
@@ -1511,6 +1618,374 @@ func cmdDoctor(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.T
 	if hasError {
 		return 1
 	}
+	return 0
+}
+
+func cmdIgnore(opts globalOpts, args []string, in io.Reader, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	fs := pflag.NewFlagSet("ignore", pflag.ContinueOnError)
+	fs.SetInterspersed(false)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	cfgFlag := fs.StringP("config", "c", "", "")
+	langFlag := fs.StringP("lang", "l", "", "")
+	colorFlag := fs.String("color", "", "")
+	helpFlag := fs.BoolP("help", "h", false, "")
+
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		fmt.Fprintln(errOut)
+		fmt.Fprintln(errOut, errStyle.FormatUsage(tr.T(i18n.KeyIgnoreUsageHeader)))
+		return 2
+	}
+	if fs.Changed("config") {
+		opts.cfgPath = *cfgFlag
+	}
+	if fs.Changed("lang") {
+		opts.lang = *langFlag
+	}
+	if fs.Changed("color") {
+		opts.color = *colorFlag
+	}
+	if fs.Changed("config") || fs.Changed("color") {
+		resolvedMode, fallbackMode, colorErr := resolveColorMode(opts.cfgPath, opts.color)
+		if colorErr != nil {
+			errSt := ui.ForWriter(fallbackMode, errOut)
+			fmt.Fprintln(errOut, errSt.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyCLIUnsupportedColor, opts.color))))
+			return 2
+		}
+		outStyle = ui.ForWriter(resolvedMode, out)
+		errStyle = ui.ForWriter(resolvedMode, errOut)
+	}
+	if fs.Changed("config") || fs.Changed("lang") {
+		resolved, fallbackTr, langErr := resolveTranslator(opts.cfgPath, opts.lang)
+		if langErr != nil {
+			fmt.Fprintln(errOut, errStyle.ErrorLine(fallbackTr.T(i18n.KeyCLIErrorPrefix, fallbackTr.T(i18n.KeyCLIUnsupportedLang, opts.lang))))
+			return 2
+		}
+		tr = resolved
+	}
+
+	rest := fs.Args()
+	if *helpFlag || len(rest) == 0 || rest[0] == "help" {
+		fmt.Fprintln(out, outStyle.FormatUsage(tr.T(i18n.KeyIgnoreUsageHeader)))
+		return 0
+	}
+
+	action := rest[0]
+	actionArgs := rest[1:]
+	switch action {
+	case "init":
+		return cmdIgnoreInit(opts, actionArgs, out, errOut, tr, outStyle, errStyle)
+	case "path":
+		return cmdIgnorePath(opts, actionArgs, out, errOut, tr, outStyle, errStyle)
+	case "show":
+		return cmdIgnoreShow(opts, actionArgs, out, errOut, tr, outStyle, errStyle)
+	case "check":
+		return cmdIgnoreCheck(opts, actionArgs, out, errOut, tr, outStyle, errStyle)
+	case "edit":
+		return cmdIgnoreEdit(opts, actionArgs, in, out, errOut, tr, outStyle, errStyle)
+	default:
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyIgnoreUnknownAction, action)))
+		fmt.Fprintln(errOut)
+		fmt.Fprintln(errOut, errStyle.FormatUsage(tr.T(i18n.KeyIgnoreUsageHeader)))
+		return 2
+	}
+}
+
+func resolveIgnoreTargetPath(cfg *config.Config, local bool) string {
+	if local {
+		return config.LocalIgnorePath(cfg)
+	}
+	return filepath.Join(cfg.RepoPath, ignore.FileName)
+}
+
+func cmdIgnoreInit(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	var local, force *bool
+	fs, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("ignore init", i18n.KeyIgnoreInitUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		local = fs.BoolP("local", "L", false, tr.T(i18n.KeyIgnoreFlagLocal))
+		force = fs.BoolP("force", "f", false, tr.T(i18n.KeyIgnoreFlagForce))
+	})
+	if done {
+		return code
+	}
+	if len(fs.Args()) != 0 {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyIgnoreArgsErr, "init"))))
+		return 2
+	}
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
+	if err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return 1
+	}
+	target := resolveIgnoreTargetPath(cfg, *local)
+	if _, err := os.Stat(target); err == nil && !*force {
+		fmt.Fprintln(errOut, errStyle.Red(tr.T(i18n.KeyIgnoreFileExists, target)))
+		return 1
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return 1
+	}
+	tmpl := ignore.Template(string(tr.Locale()), *local)
+	if err := os.WriteFile(target, []byte(tmpl), 0o644); err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return 1
+	}
+	fmt.Fprintln(out, outStyle.StyleBeforeColon(tr.T(i18n.KeyIgnoreCreated, outStyle.Path(target)), outStyle.BoldGreen))
+	return 0
+}
+
+func cmdIgnorePath(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	var local *bool
+	fs, opts, tr, _, errStyle, _, done, code := parseSubFlags("ignore path", i18n.KeyIgnorePathUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		local = fs.BoolP("local", "L", false, tr.T(i18n.KeyIgnoreFlagLocal))
+	})
+	if done {
+		return code
+	}
+	if len(fs.Args()) != 0 {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyIgnoreArgsErr, "path"))))
+		return 2
+	}
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
+	if err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return 1
+	}
+	fmt.Fprintln(out, resolveIgnoreTargetPath(cfg, *local))
+	return 0
+}
+
+func cmdIgnoreShow(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	var local *bool
+	fs, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("ignore show", i18n.KeyIgnoreShowUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		local = fs.BoolP("local", "L", false, tr.T(i18n.KeyIgnoreFlagLocal))
+	})
+	if done {
+		return code
+	}
+	if len(fs.Args()) != 0 {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyIgnoreArgsErr, "show"))))
+		return 2
+	}
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
+	if err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return 1
+	}
+
+	env := ignore.NewEnv(runtime.GOOS, cfg.MachineName, cfg.Tags)
+	fams := strings.Join(env.Families(), ",")
+	if fams == "" {
+		fams = "-"
+	}
+	tagsStr := strings.Join(env.Tags, ",")
+	if tagsStr == "" {
+		tagsStr = "-"
+	}
+	fmt.Fprintln(out, outStyle.LabelLine(tr.T(i18n.KeyIgnoreEnvHeader, outStyle.Bold(env.OS), outStyle.Cyan(fams), outStyle.Bold(env.Machine), outStyle.Cyan(tagsStr))))
+
+	repoPath := filepath.Join(cfg.RepoPath, ignore.FileName)
+	localPath := config.LocalIgnorePath(cfg)
+	if *local {
+		repoPath = ""
+	}
+	m, err := ignore.LoadFiles(repoPath, localPath, env)
+	if err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return 1
+	}
+	if *local && !m.LocalExists {
+		fmt.Fprintln(out, outStyle.Yellow(tr.T(i18n.KeyIgnoreNotFound, localPath, " --local")))
+		return 0
+	}
+	if !m.RepoExists && !m.LocalExists {
+		fmt.Fprintln(out, outStyle.Yellow(tr.T(i18n.KeyIgnoreNotFound, filepath.Join(cfg.RepoPath, ignore.FileName), "")))
+		return 0
+	}
+	if len(m.Rules) == 0 {
+		fmt.Fprintln(out, outStyle.Dim(tr.T(i18n.KeyIgnoreNoRules)))
+		return 0
+	}
+
+	lastSource := ""
+	counts := map[string]int{}
+	for _, r := range m.Rules {
+		counts[r.Source]++
+	}
+	for _, r := range m.Rules {
+		if r.Source != lastSource {
+			lastSource = r.Source
+			fmt.Fprintln(out)
+			fmt.Fprintln(out, outStyle.BoldCyan(tr.T(i18n.KeyIgnoreFileHeader, r.Source, counts[r.Source])))
+		}
+		secLabel := "[" + string(r.Section)
+		if r.ExprRaw != "" {
+			secLabel += ":" + r.ExprRaw
+		}
+		secLabel += "]"
+		fmt.Fprintf(out, "  %s  %s  %s\n", outStyle.Dim(fmt.Sprintf("%4d", r.Line)), outStyle.Tag(secLabel[1:len(secLabel)-1], outStyle.BoldYellow), r.Raw)
+	}
+	return 0
+}
+
+func cmdIgnoreCheck(opts globalOpts, args []string, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	var osFlag, machineFlag *string
+	var tagFlags *[]string
+	var showAll *bool
+	fs, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("ignore check", i18n.KeyIgnoreCheckUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		osFlag = fs.StringP("os", "s", "", tr.T(i18n.KeyIgnoreFlagOS))
+		machineFlag = fs.StringP("machine", "m", "", tr.T(i18n.KeyIgnoreFlagMachine))
+		tagFlags = fs.StringSliceP("tag", "t", nil, tr.T(i18n.KeyIgnoreFlagTag))
+		showAll = fs.BoolP("all", "a", false, tr.T(i18n.KeyIgnoreFlagAll))
+	})
+	if done {
+		return code
+	}
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
+	if err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return 1
+	}
+
+	env := ignore.NewEnv(runtime.GOOS, cfg.MachineName, cfg.Tags)
+	if strings.TrimSpace(*osFlag) != "" {
+		normOS, ok := ignore.NormalizeOS(*osFlag)
+		if !ok {
+			fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyIgnoreInvalidOS, *osFlag))))
+			return 2
+		}
+		env.OS = normOS
+	}
+	if strings.TrimSpace(*machineFlag) != "" {
+		env.Machine = strings.TrimSpace(*machineFlag)
+	}
+	if fs.Changed("tag") {
+		env = ignore.NewEnv(env.OS, env.Machine, *tagFlags)
+	}
+
+	eng := syncer.NewEngine(cfg)
+	eng.Translator = tr
+	eng.EnvOverride = &env
+
+	sp := newCLISpinner(errOut, errStyle)
+	defer sp.Stop()
+	attachSpinner(eng, sp, errOut, errStyle)
+	sp.Start(tr.T(i18n.KeyProgressScanLocal))
+
+	rep, err := eng.CheckIgnore(syncer.CheckIgnoreOptions{
+		EnvOverride: &env,
+		IncludeAll:  *showAll,
+		Filters:     fs.Args(),
+	})
+	sp.Stop()
+	if err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return 1
+	}
+
+	tagsStr := strings.Join(rep.Env.Tags, ",")
+	if tagsStr == "" {
+		tagsStr = "-"
+	}
+	fmt.Fprintln(out, outStyle.BoldCyan(tr.T(i18n.KeyIgnoreCheckHeader, rep.RuleCount, rep.Env.OS, rep.Env.Machine, tagsStr)))
+	if len(rep.Items) == 0 {
+		fmt.Fprintln(out, outStyle.Dim(tr.T(i18n.KeyIgnoreCheckNoMatches)))
+	}
+	for _, it := range rep.Items {
+		name := it.Name
+		if name == "" {
+			name = tr.T(i18n.KeyCLIUntitled)
+		}
+		line := fmt.Sprintf("  %s %s %s",
+			outStyle.ActionTag(string(it.Action)),
+			outStyle.Tag(it.Kind, outStyle.Cyan),
+			outStyle.Bold(name))
+		if it.ID != "" && it.ID != it.Name {
+			line += " " + outStyle.Dim("("+it.ID+")")
+		}
+		if it.Action == ignore.ActionIgnore && it.InRepo {
+			line += " " + outStyle.Tag(strings.Trim(tr.T(i18n.KeyIgnoreInRepoTag), "[]"), outStyle.BoldRed)
+		}
+		if it.Rule != nil {
+			detail := fmt.Sprintf("%s:%d %s", filepath.Base(it.Rule.Source), it.Rule.Line, it.Rule.Raw)
+			if it.InheritedFrom != "" {
+				detail += " — " + tr.T(i18n.KeyIgnoreInheritedFrom, it.InheritedFrom)
+			}
+			line += " " + outStyle.Dim("["+detail+"]")
+		}
+		fmt.Fprintln(out, line)
+	}
+	if rep.StaleIgnoredInRepo > 0 {
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, outStyle.WarnLine(tr.T(i18n.KeyIgnoreCheckStaleHint, rep.StaleIgnoredInRepo)))
+	}
+	return 0
+}
+
+func cmdIgnoreEdit(opts globalOpts, args []string, in io.Reader, out, errOut io.Writer, tr *i18n.Translator, outStyle, errStyle *ui.Style) int {
+	var local *bool
+	fs, opts, tr, outStyle, errStyle, _, done, code := parseSubFlags("ignore edit", i18n.KeyIgnoreEditUsageHeader, opts, args, tr, out, errOut, outStyle, errStyle, func(fs *pflag.FlagSet, tr *i18n.Translator) {
+		local = fs.BoolP("local", "L", false, tr.T(i18n.KeyIgnoreFlagLocal))
+	})
+	if done {
+		return code
+	}
+	if len(fs.Args()) != 0 {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, tr.T(i18n.KeyIgnoreArgsErr, "edit"))))
+		return 2
+	}
+	cfg, _, err := resolveAndLoadConfig(opts.cfgPath, tr)
+	if err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+		return 1
+	}
+
+	target := resolveIgnoreTargetPath(cfg, *local)
+	if _, err := os.Stat(target); os.IsNotExist(err) {
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+			return 1
+		}
+		if err := os.WriteFile(target, []byte(ignore.Template(string(tr.Locale()), *local)), 0o644); err != nil {
+			fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIErrorPrefix, err)))
+			return 1
+		}
+	}
+
+	editor := strings.TrimSpace(os.Getenv("VISUAL"))
+	if editor == "" {
+		editor = strings.TrimSpace(os.Getenv("EDITOR"))
+	}
+	if editor == "" {
+		if runtime.GOOS == "windows" {
+			editor = "notepad"
+		} else {
+			editor = "vi"
+		}
+	}
+	parts := strings.Fields(editor)
+	cmd := exec.Command(parts[0], append(parts[1:], target)...)
+	cmd.Stdin = in
+	cmd.Stdout = out
+	cmd.Stderr = errOut
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyIgnoreEditErr, editor, err)))
+		return 1
+	}
+
+	env := ignore.NewEnv(runtime.GOOS, cfg.MachineName, cfg.Tags)
+	var m *ignore.Matcher
+	if *local {
+		m, err = ignore.LoadFiles("", target, env)
+	} else {
+		m, err = ignore.LoadFiles(target, "", env)
+	}
+	if err != nil {
+		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyIgnoreEditInvalid, err)))
+		return 1
+	}
+	fmt.Fprintln(out, outStyle.BoldGreen(tr.T(i18n.KeyIgnoreEditValidated, outStyle.Path(target), m.RuleCount())))
 	return 0
 }
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bgaitanc/agysync/internal/i18n"
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
@@ -39,6 +40,8 @@ type Options struct {
 	ForceOverwrite         bool
 	ForcePush              bool
 	Prune                  bool
+	PruneIgnored           bool
+	Ignore                 *ignore.Matcher
 	Tombstones             *tombstones.Store
 	Translator             *i18n.Translator
 }
@@ -59,6 +62,7 @@ const (
 	ActionSkipLocalNewer ActionKind = "skip_local_newer"
 	ActionSkipUnchanged  ActionKind = "skip_unchanged"
 	ActionPrune          ActionKind = "prune"
+	ActionPruneIgnored   ActionKind = "prune_ignored"
 )
 
 // FileAction describes the planned or executed pull action for one customization file.
@@ -77,8 +81,12 @@ type PushResult struct {
 	MCPExported            bool
 	PluginsManifestUpdated bool
 	SkippedOversized       int
+	FilteredSkills         int
+	FilteredFiles          int
 	PrunedSkills           []string
 	PrunedFiles            []string
+	PrunedIgnoredSkills    []string
+	PrunedIgnoredFiles     []string
 }
 
 // ChangedCount returns the total number of exported/updated/pruned customization artifacts.
@@ -86,7 +94,7 @@ func (r *PushResult) ChangedCount() int {
 	if r == nil {
 		return 0
 	}
-	n := r.RulesExported + r.SkillFilesExported + len(r.PrunedSkills) + len(r.PrunedFiles)
+	n := r.RulesExported + r.SkillFilesExported + len(r.PrunedSkills) + len(r.PrunedFiles) + len(r.PrunedIgnoredSkills) + len(r.PrunedIgnoredFiles)
 	if r.MCPExported {
 		n++
 	}
@@ -98,12 +106,14 @@ func (r *PushResult) ChangedCount() int {
 
 // PullResult summarizes customization files imported, updated, pruned, or skipped during pull.
 type PullResult struct {
-	Actions       []FileAction
-	ImportedCount int
-	UpdatedCount  int
-	PrunedCount   int
-	SkippedCount  int
-	CreatedPaths  []string
+	Actions            []FileAction
+	ImportedCount      int
+	UpdatedCount       int
+	PrunedCount        int
+	PrunedIgnoredCount int
+	FilteredCount      int
+	SkippedCount       int
+	CreatedPaths       []string
 }
 
 // StatusResult summarizes local vs repository customization state (read-only).
@@ -116,6 +126,9 @@ type StatusResult struct {
 	PendingPullFiles   int
 	PendingPruneSkills int
 	PendingPruneFiles  int
+	FilteredSkills     int
+	FilteredFiles      int
+	StaleIgnoredInRepo int
 	MCPEnabled         bool
 	PluginsCount       int
 }
@@ -164,6 +177,23 @@ func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 			src := filepath.Join(opts.GeminiDir, name)
 			relKey := "rules/" + name
 			dst := filepath.Join(custDir, "rules", name)
+			ignoreAct := matchFileAction(opts.Ignore, relKey)
+			if opts.PruneIgnored && ignoreAct == ignore.ActionIgnore && fileExists(dst) {
+				res.PrunedIgnoredFiles = append(res.PrunedIgnoredFiles, relKey)
+				if !pretend {
+					if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+						return nil, err
+					}
+					delete(meta.Files, relKey)
+				}
+				continue
+			}
+			if ignoreAct != ignore.ActionInclude {
+				if fileExists(src) {
+					res.FilteredFiles++
+				}
+				continue
+			}
 			if !fileExists(src) {
 				if opts.Prune && fileExists(dst) {
 					res.PrunedFiles = append(res.PrunedFiles, relKey)
@@ -199,7 +229,21 @@ func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 	if opts.IncludeSkills && opts.ConfigDir != "" {
 		skillsJSON := filepath.Join(opts.ConfigDir, "skills.json")
 		repoSkillsJSON := filepath.Join(custDir, "skills", "skills.json")
-		if fileExists(skillsJSON) {
+		skillsJSONAct := matchFileAction(opts.Ignore, "skills/skills.json")
+		if opts.PruneIgnored && skillsJSONAct == ignore.ActionIgnore && fileExists(repoSkillsJSON) {
+			relKey := "skills/skills.json"
+			res.PrunedIgnoredFiles = append(res.PrunedIgnoredFiles, relKey)
+			if !pretend {
+				if err := os.Remove(repoSkillsJSON); err != nil && !os.IsNotExist(err) {
+					return nil, err
+				}
+				delete(meta.Files, relKey)
+			}
+		} else if skillsJSONAct != ignore.ActionInclude {
+			if fileExists(skillsJSON) {
+				res.FilteredFiles++
+			}
+		} else if fileExists(skillsJSON) {
 			changed, oversized, err := syncFileToRepo(
 				skillsJSON,
 				repoSkillsJSON,
@@ -243,6 +287,11 @@ func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 				srcSkill := filepath.Join(localSkillsDir, skillName)
 				dstSkill := filepath.Join(custDir, "skills", skillName)
 
+				if matchSkillAction(opts.Ignore, skillName) != ignore.ActionInclude {
+					res.FilteredSkills++
+					continue
+				}
+
 				// Zombie protection for entire tombstoned skill folder.
 				if opts.Tombstones != nil {
 					if tomb, ok := opts.Tombstones.Skills[skillName]; ok {
@@ -279,6 +328,15 @@ func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 					}
 					relSlash := filepath.ToSlash(rel)
 					relKey := "skills/" + skillName + "/" + relSlash
+					fileAct := matchFileAction(opts.Ignore, relKey)
+					if fileAct != ignore.ActionInclude {
+						res.FilteredFiles++
+						// Keep in map so non-prune-ignored stale cleanup does not touch out_of_scope files.
+						if fileAct == ignore.ActionOutOfScope {
+							keep[relSlash] = struct{}{}
+						}
+						return nil
+					}
 					keep[relSlash] = struct{}{}
 
 					changed, oversized, err := syncFileToRepo(p, filepath.Join(dstSkill, rel), relKey, opts, &meta, pretend, errOut)
@@ -297,9 +355,13 @@ func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 				}
 
 				if dirExists(dstSkill) {
-					staleKeys := pruneStaleSkillFiles(dstSkill, skillName, keep, &meta, pretend)
-					if opts.Prune {
-						for _, rk := range staleKeys {
+					staleKeys := pruneStaleSkillFiles(dstSkill, skillName, keep, &meta, opts.Ignore, opts.PruneIgnored, pretend)
+					for _, rk := range staleKeys {
+						if opts.PruneIgnored && matchFileAction(opts.Ignore, rk) == ignore.ActionIgnore {
+							res.PrunedIgnoredFiles = append(res.PrunedIgnoredFiles, rk)
+							continue
+						}
+						if opts.Prune && matchFileAction(opts.Ignore, rk) == ignore.ActionInclude {
 							res.PrunedFiles = append(res.PrunedFiles, rk)
 							if !pretend && opts.Tombstones != nil {
 								opts.Tombstones.Customizations[rk] = tombstones.FileEntry{
@@ -313,7 +375,8 @@ func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 			}
 		}
 
-		if opts.Prune {
+		// Check repo skills for push --prune and push --prune-ignored.
+		if opts.Prune || (opts.PruneIgnored && opts.Ignore != nil) {
 			repoSkillsDir := filepath.Join(custDir, "skills")
 			if repoEntries, err := os.ReadDir(repoSkillsDir); err == nil {
 				for _, ent := range repoEntries {
@@ -321,12 +384,61 @@ func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 						continue
 					}
 					skillName := ent.Name()
+					skillAct := matchSkillAction(opts.Ignore, skillName)
+					repoSkillPath := filepath.Join(repoSkillsDir, skillName)
+
+					if opts.PruneIgnored && skillAct == ignore.ActionIgnore {
+						res.PrunedIgnoredSkills = append(res.PrunedIgnoredSkills, skillName)
+						if !pretend {
+							if err := os.RemoveAll(repoSkillPath); err != nil {
+								return nil, err
+							}
+							prefix := "skills/" + skillName + "/"
+							for k := range meta.Files {
+								if strings.HasPrefix(k, prefix) {
+									delete(meta.Files, k)
+								}
+							}
+						}
+						continue
+					}
+
+					// Also prune individual [ignore] files inside an included repo skill.
+					if opts.PruneIgnored && skillAct == ignore.ActionInclude {
+						_ = filepath.WalkDir(repoSkillPath, func(p string, d os.DirEntry, wErr error) error {
+							if wErr != nil || p == repoSkillPath || d.IsDir() {
+								return wErr
+							}
+							rel, rErr := filepath.Rel(repoSkillPath, p)
+							if rErr != nil {
+								return nil
+							}
+							rk := "skills/" + skillName + "/" + filepath.ToSlash(rel)
+							if matchFileAction(opts.Ignore, rk) == ignore.ActionIgnore {
+								res.PrunedIgnoredFiles = append(res.PrunedIgnoredFiles, rk)
+								if !pretend {
+									if err := os.Remove(p); err == nil {
+										delete(meta.Files, rk)
+									}
+									cleanupEmptySkillParents(filepath.Dir(p), repoSkillPath)
+								}
+							}
+							return nil
+						})
+					}
+
+					if !opts.Prune {
+						continue
+					}
+					if skillAct != ignore.ActionInclude {
+						continue
+					}
 					if _, exists := localSkillSet[skillName]; exists {
 						continue
 					}
 					res.PrunedSkills = append(res.PrunedSkills, skillName)
 					if !pretend {
-						if err := os.RemoveAll(filepath.Join(repoSkillsDir, skillName)); err != nil {
+						if err := os.RemoveAll(repoSkillPath); err != nil {
 							return nil, err
 						}
 						prefix := "skills/" + skillName + "/"
@@ -355,7 +467,20 @@ func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 	if opts.IncludeMCPConfig && opts.ConfigDir != "" {
 		mcpSrc := filepath.Join(opts.ConfigDir, "mcp_config.json")
 		mcpDst := filepath.Join(custDir, "mcp_config.json")
-		if fileExists(mcpSrc) {
+		mcpAct := matchFileAction(opts.Ignore, "mcp_config.json")
+		if opts.PruneIgnored && mcpAct == ignore.ActionIgnore && fileExists(mcpDst) {
+			res.PrunedIgnoredFiles = append(res.PrunedIgnoredFiles, "mcp_config.json")
+			if !pretend {
+				if err := os.Remove(mcpDst); err != nil && !os.IsNotExist(err) {
+					return nil, err
+				}
+				delete(meta.Files, "mcp_config.json")
+			}
+		} else if mcpAct != ignore.ActionInclude {
+			if fileExists(mcpSrc) {
+				res.FilteredFiles++
+			}
+		} else if fileExists(mcpSrc) {
 			changed, oversized, err := syncFileToRepo(
 				mcpSrc,
 				mcpDst,
@@ -389,6 +514,8 @@ func Push(opts Options, pretend bool, errOut io.Writer) (*PushResult, error) {
 
 	sort.Strings(res.PrunedSkills)
 	sort.Strings(res.PrunedFiles)
+	sort.Strings(res.PrunedIgnoredSkills)
+	res.PrunedIgnoredFiles = dedupeSorted(res.PrunedIgnoredFiles)
 
 	if opts.IncludePluginsManifest && opts.ConfigDir != "" {
 		updated, err := updatePluginsManifest(opts.ConfigDir, filepath.Join(custDir, pluginsFileName), opts.MachineName, pretend)
@@ -426,6 +553,10 @@ func Pull(opts Options, pretend bool) (*PullResult, error) {
 		trackedNewDirs := map[string]bool{}
 
 		for _, cand := range candidates {
+			if matchFileAction(opts.Ignore, cand.relKey) != ignore.ActionInclude {
+				res.FilteredCount++
+				continue
+			}
 			repoData, repoSum, repoMTime, err := readFileDigestAndTime(cand.repoPath)
 			if err != nil {
 				return nil, err
@@ -587,6 +718,126 @@ func Pull(opts Options, pretend bool) (*PullResult, error) {
 		}
 	}
 
+	if opts.PruneIgnored && opts.Ignore != nil {
+		// pull --prune-ignored removes ONLY out_of_scope local copies (never [ignore] items).
+		prunedSkills := map[string]bool{}
+		if opts.IncludeRules && opts.GeminiDir != "" {
+			for _, name := range globalRuleFiles {
+				relKey := "rules/" + name
+				localPath := filepath.Join(opts.GeminiDir, name)
+				if fileExists(localPath) && matchFileAction(opts.Ignore, relKey) == ignore.ActionOutOfScope {
+					res.Actions = append(res.Actions, FileAction{
+						Category:  "rule",
+						RelPath:   relKey,
+						LocalPath: localPath,
+						Action:    ActionPruneIgnored,
+						Reason:    opts.tr().T(i18n.KeyIgnoreActionOutOfScope),
+					})
+					res.PrunedIgnoredCount++
+					if !pretend {
+						if err := os.Remove(localPath); err != nil && !os.IsNotExist(err) {
+							return nil, fmt.Errorf("remove out-of-scope rule %q: %w", localPath, err)
+						}
+					}
+				}
+			}
+		}
+		if opts.IncludeSkills && opts.ConfigDir != "" {
+			skillsJSON := filepath.Join(opts.ConfigDir, "skills.json")
+			if fileExists(skillsJSON) && matchFileAction(opts.Ignore, "skills/skills.json") == ignore.ActionOutOfScope {
+				res.Actions = append(res.Actions, FileAction{
+					Category:  "skill",
+					RelPath:   "skills/skills.json",
+					LocalPath: skillsJSON,
+					Action:    ActionPruneIgnored,
+					Reason:    opts.tr().T(i18n.KeyIgnoreActionOutOfScope),
+				})
+				res.PrunedIgnoredCount++
+				if !pretend {
+					if err := os.Remove(skillsJSON); err != nil && !os.IsNotExist(err) {
+						return nil, fmt.Errorf("remove out-of-scope skills.json: %w", err)
+					}
+				}
+			}
+			localSkillsDir := filepath.Join(opts.ConfigDir, "skills")
+			if entries, err := os.ReadDir(localSkillsDir); err == nil {
+				for _, ent := range entries {
+					if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || shouldSkipSkillEntry(ent.Name(), true) {
+						continue
+					}
+					skillName := ent.Name()
+					localSkill := filepath.Join(localSkillsDir, skillName)
+					if matchSkillAction(opts.Ignore, skillName) == ignore.ActionOutOfScope {
+						res.Actions = append(res.Actions, FileAction{
+							Category:  "skill",
+							RelPath:   "skills/" + skillName,
+							LocalPath: localSkill,
+							Action:    ActionPruneIgnored,
+							Reason:    opts.tr().T(i18n.KeyIgnoreActionOutOfScope),
+						})
+						res.PrunedIgnoredCount++
+						prunedSkills[skillName] = true
+						if !pretend {
+							if err := os.RemoveAll(localSkill); err != nil {
+								return nil, fmt.Errorf("remove out-of-scope skill %q: %w", localSkill, err)
+							}
+						}
+						continue
+					}
+					if !prunedSkills[skillName] {
+						_ = filepath.WalkDir(localSkill, func(p string, d os.DirEntry, wErr error) error {
+							if wErr != nil || p == localSkill || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+								return wErr
+							}
+							if shouldSkipSkillEntry(d.Name(), false) {
+								return nil
+							}
+							rel, rErr := filepath.Rel(localSkill, p)
+							if rErr != nil {
+								return nil
+							}
+							relKey := "skills/" + skillName + "/" + filepath.ToSlash(rel)
+							if matchFileAction(opts.Ignore, relKey) == ignore.ActionOutOfScope {
+								res.Actions = append(res.Actions, FileAction{
+									Category:  "skill",
+									RelPath:   relKey,
+									LocalPath: p,
+									Action:    ActionPruneIgnored,
+									Reason:    opts.tr().T(i18n.KeyIgnoreActionOutOfScope),
+								})
+								res.PrunedIgnoredCount++
+								if !pretend {
+									if err := os.Remove(p); err == nil {
+										cleanupEmptySkillParents(filepath.Dir(p), localSkill)
+									}
+								}
+							}
+							return nil
+						})
+					}
+				}
+			}
+		}
+		if opts.IncludeMCPConfig && opts.ConfigDir != "" {
+			mcpLocal := filepath.Join(opts.ConfigDir, "mcp_config.json")
+			if fileExists(mcpLocal) && matchFileAction(opts.Ignore, "mcp_config.json") == ignore.ActionOutOfScope {
+				res.Actions = append(res.Actions, FileAction{
+					Category:  "mcp",
+					RelPath:   "mcp_config.json",
+					LocalPath: mcpLocal,
+					Action:    ActionPruneIgnored,
+					Reason:    opts.tr().T(i18n.KeyIgnoreActionOutOfScope),
+				})
+				res.PrunedIgnoredCount++
+				if !pretend {
+					if err := os.Remove(mcpLocal); err != nil && !os.IsNotExist(err) {
+						return nil, fmt.Errorf("remove out-of-scope mcp_config.json: %w", err)
+					}
+				}
+			}
+		}
+	}
+
 	return res, nil
 }
 
@@ -617,14 +868,26 @@ func Status(opts Options) (*StatusResult, error) {
 
 	pushOpts := opts
 	pushOpts.Prune = false
+	pushOpts.PruneIgnored = false
 	if pushRep, err := Push(pushOpts, true, nil); err == nil {
 		st.PendingPushFiles = pushRep.ChangedCount()
+		st.FilteredSkills = pushRep.FilteredSkills
+		st.FilteredFiles = pushRep.FilteredFiles
 	}
 
 	pullOpts := opts
 	pullOpts.Prune = false
+	pullOpts.PruneIgnored = false
 	if pullRep, err := Pull(pullOpts, true); err == nil {
 		st.PendingPullFiles = pullRep.ImportedCount + pullRep.UpdatedCount
+	}
+
+	if opts.Ignore != nil && opts.Ignore.HasRules() && dirExists(custDir) {
+		for _, cand := range collectPullCandidates(custDir, opts) {
+			if matchFileAction(opts.Ignore, cand.relKey) == ignore.ActionIgnore {
+				st.StaleIgnoredInRepo++
+			}
+		}
 	}
 
 	if opts.Tombstones != nil {
@@ -781,7 +1044,7 @@ func syncFileToRepo(src, dst, relKey string, opts Options, meta *MetadataStore, 
 	return true, false, nil
 }
 
-func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, meta *MetadataStore, pretend bool) []string {
+func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, meta *MetadataStore, matcher *ignore.Matcher, pruneIgnored, pretend bool) []string {
 	var staleKeys []string
 	var dirs []string
 	_ = filepath.WalkDir(dstSkill, func(p string, d os.DirEntry, err error) error {
@@ -799,6 +1062,13 @@ func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, 
 		relSlash := filepath.ToSlash(rel)
 		if _, ok := keep[relSlash]; !ok {
 			relKey := "skills/" + skillName + "/" + relSlash
+			act := matchFileAction(matcher, relKey)
+			if act == ignore.ActionOutOfScope {
+				return nil
+			}
+			if act == ignore.ActionIgnore && !pruneIgnored {
+				return nil
+			}
 			staleKeys = append(staleKeys, relKey)
 			if !pretend {
 				if os.Remove(p) == nil {
@@ -815,6 +1085,45 @@ func pruneStaleSkillFiles(dstSkill, skillName string, keep map[string]struct{}, 
 	}
 	sort.Strings(staleKeys)
 	return staleKeys
+}
+
+func matchSkillAction(m *ignore.Matcher, skillName string) ignore.Action {
+	if m == nil {
+		return ignore.ActionInclude
+	}
+	return m.MatchSkill(skillName).Action
+}
+
+func matchFileAction(m *ignore.Matcher, relKey string) ignore.Action {
+	if m == nil {
+		return ignore.ActionInclude
+	}
+	return m.MatchFile(relKey).Action
+}
+
+func dedupeSorted(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	sort.Strings(in)
+	out := in[:0]
+	for _, s := range in {
+		if len(out) == 0 || out[len(out)-1] != s {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// ListRepoCustomizationKeys returns the sorted relative keys of customization files present in the repo.
+func ListRepoCustomizationKeys(repoDir string, opts Options) []string {
+	opts.RepoDir = repoDir
+	cands := collectPullCandidates(filepath.Join(repoDir, customizationsDirName), opts)
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, c.relKey)
+	}
+	return out
 }
 
 func newestDirMTime(dir string) time.Time {

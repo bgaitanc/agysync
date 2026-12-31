@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/pathmap"
 	"github.com/bgaitanc/agysync/internal/tombstones"
 )
@@ -65,28 +66,34 @@ type ProjectPruneAction struct {
 
 // ProjectMergePlan holds the outcome (or pretend plan) of merging repo projects into local config.
 type ProjectMergePlan struct {
-	IDRemap         map[string]string // remote project_id -> local project_id (for deduplicated projects)
-	LocalNames      map[string]string // project_id -> human-readable project name
-	NewProjects     []ProjectAction
-	Deduplicated    []DedupAction
-	RenamedProjects []ProjectRenameAction
-	PrunedProjects  []ProjectPruneAction
-	CreatedFiles    []string
+	IDRemap               map[string]string // remote project_id -> local project_id (for deduplicated projects)
+	LocalNames            map[string]string // project_id -> human-readable project name
+	NewProjects           []ProjectAction
+	Deduplicated          []DedupAction
+	RenamedProjects       []ProjectRenameAction
+	PrunedProjects        []ProjectPruneAction
+	FilteredProjects      []ProjectAction
+	PrunedIgnoredProjects []ProjectPruneAction
+	CreatedFiles          []string
 }
 
 // ExportOptions configures exporting local projects to the sync repository.
 type ExportOptions struct {
-	MachineName string
-	Prune       bool
-	Force       bool
-	Pretend     bool
-	Tombstones  *tombstones.Store
+	MachineName  string
+	Prune        bool
+	PruneIgnored bool
+	Force        bool
+	Pretend      bool
+	Tombstones   *tombstones.Store
+	Ignore       *ignore.Matcher
 }
 
 // ExportResult summarizes a project export pass.
 type ExportResult struct {
-	Exported int
-	Pruned   []string
+	Exported      int
+	Filtered      int
+	Pruned        []string
+	PrunedIgnored []string
 }
 
 // MergeOptions configures merging repository projects into the local config directory.
@@ -94,7 +101,9 @@ type MergeOptions struct {
 	Pretend        bool
 	ForceOverwrite bool
 	Prune          bool
+	PruneIgnored   bool
 	Tombstones     *tombstones.Store
+	Ignore         *ignore.Matcher
 }
 
 // ExportProjects reads local <localProjectsDir>/*.json, normalizes folderUri entries to portable
@@ -117,7 +126,7 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("read local projects dir %q: %w", localProjectsDir, err)
 		}
-		if !opts.Prune {
+		if !opts.Prune && !opts.PruneIgnored {
 			return res, nil
 		}
 		entries = nil
@@ -173,6 +182,15 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 		if localKey != "" {
 			if _, exists := localByFolderKey[localKey]; !exists {
 				localByFolderKey[localKey] = id
+			}
+		}
+
+		// Filter out projects excluded by .agysyncignore (skip export; still tracked so prune protects them).
+		if opts.Ignore != nil {
+			target := buildProjectTarget(id, stringField(doc, "name"), extractFolderURIs(doc), mapper)
+			if dec := opts.Ignore.MatchProject(target); dec.Action != ignore.ActionInclude {
+				res.Filtered++
+				continue
 			}
 		}
 
@@ -237,7 +255,7 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 		}
 	}
 
-	if opts.Prune {
+	if opts.Prune || (opts.PruneIgnored && opts.Ignore != nil) {
 		if repoEntries, err := os.ReadDir(repoProjectsDir); err == nil {
 			sort.Slice(repoEntries, func(i, j int) bool { return repoEntries[i].Name() < repoEntries[j].Name() })
 			now := time.Now().UTC()
@@ -258,9 +276,38 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 				if remoteID == "" {
 					remoteID = strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
 				}
+				remoteName := stringField(doc, "name")
 				portableURIs := extractFolderURIs(doc)
 				localURIs := translateURIsToLocal(portableURIs, mapper)
 				key := canonicalFolderKeySet(localURIs, mapper)
+
+				ignoreAct := ignore.ActionInclude
+				if opts.Ignore != nil {
+					target := buildProjectTarget(remoteID, remoteName, append(append([]string(nil), portableURIs...), localURIs...), mapper)
+					ignoreAct = opts.Ignore.MatchProject(target).Action
+				}
+
+				// push --prune-ignored removes ONLY repo snapshots of [ignore] items (never out_of_scope),
+				// without touching local files or creating tombstones.
+				if opts.PruneIgnored && ignoreAct == ignore.ActionIgnore {
+					res.PrunedIgnored = append(res.PrunedIgnored, remoteID)
+					if !opts.Pretend {
+						if err := os.Remove(repoFile); err != nil && !os.IsNotExist(err) {
+							return res, fmt.Errorf("remove ignored repo project %q: %w", repoFile, err)
+						}
+						delete(meta.Projects, remoteID)
+					}
+					continue
+				}
+
+				if !opts.Prune {
+					continue
+				}
+
+				// Protect out_of_scope and ignore items from push --prune.
+				if ignoreAct != ignore.ActionInclude {
+					continue
+				}
 
 				_, hasByID := localByID[remoteID]
 				_, hasByFolder := localByFolderKey[key]
@@ -274,7 +321,7 @@ func ExportProjectsWithOptions(localProjectsDir, repoProjectsDir string, mapper 
 						opts.Tombstones.Projects[remoteID] = tombstones.ProjectEntry{
 							DeletedAt:  now,
 							Machine:    opts.MachineName,
-							Name:       stringField(doc, "name"),
+							Name:       remoteName,
 							FolderURIs: portableURIs,
 						}
 					}
@@ -462,9 +509,23 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 				remoteUpdatedAt = pm.UpdatedAt
 			}
 
+			portableURIs := extractFolderURIs(doc)
 			translateProjectURIs(doc, mapper, true)
 			localURIs := extractFolderURIs(doc)
 			key := canonicalFolderKeySet(localURIs, mapper)
+
+			if opts.Ignore != nil {
+				target := buildProjectTarget(remoteID, name, append(append([]string(nil), portableURIs...), localURIs...), mapper)
+				if dec := opts.Ignore.MatchProject(target); dec.Action != ignore.ActionInclude {
+					plan.FilteredProjects = append(plan.FilteredProjects, ProjectAction{
+						ID:         remoteID,
+						Name:       name,
+						TargetPath: filepath.Join(localProjectsDir, ent.Name()),
+						FolderURIs: localURIs,
+					})
+					continue
+				}
+			}
 
 			repoActiveIDs[remoteID] = true
 			if key != "" {
@@ -601,6 +662,40 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 					delete(localFolderKeyByID, localID)
 					delete(plan.LocalNames, localID)
 				}
+			}
+		}
+	}
+
+	if opts.PruneIgnored && opts.Ignore != nil {
+		localIDs := make([]string, 0, len(localByID))
+		for lid := range localByID {
+			localIDs = append(localIDs, lid)
+		}
+		sort.Strings(localIDs)
+		for _, lid := range localIDs {
+			localDoc := localByID[lid]
+			localName := stringField(localDoc, "name")
+			localPath := localFilePathByID[lid]
+			localURIs := extractFolderURIs(localDoc)
+			target := buildProjectTarget(lid, localName, localURIs, mapper)
+			// pull --prune-ignored removes ONLY out_of_scope local copies (never [ignore] items).
+			if opts.Ignore.MatchProject(target).Action != ignore.ActionOutOfScope {
+				continue
+			}
+			plan.PrunedIgnoredProjects = append(plan.PrunedIgnoredProjects, ProjectPruneAction{
+				ID:         lid,
+				Name:       localName,
+				TargetPath: localPath,
+			})
+			if !opts.Pretend {
+				if err := os.Remove(localPath); err != nil && !os.IsNotExist(err) {
+					return nil, fmt.Errorf("remove out-of-scope local project %q: %w", localPath, err)
+				}
+				delete(localByID, lid)
+				delete(localFilePathByID, lid)
+				delete(localModTimeByID, lid)
+				delete(localFolderKeyByID, lid)
+				delete(plan.LocalNames, lid)
 			}
 		}
 	}
@@ -756,6 +851,79 @@ func RemoveRepoProject(repoProjectsDir, projectID string) (removed bool, err err
 		}
 	}
 	return removed, nil
+}
+
+// ListRepoProjects reads all project JSON files from repoProjectsDir (skipping metadata.json),
+// preserving both portable and mapper-translated local URIs for ignore matching.
+func ListRepoProjects(repoProjectsDir string, mapper *pathmap.Mapper) ([]LocalProjectInfo, error) {
+	entries, err := os.ReadDir(repoProjectsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read repo projects dir %q: %w", repoProjectsDir, err)
+	}
+
+	var out []LocalProjectInfo
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".json") || isMetadataFile(ent.Name()) {
+			continue
+		}
+		fullPath := filepath.Join(repoProjectsDir, ent.Name())
+		raw, err := os.ReadFile(fullPath)
+		if err != nil {
+			continue
+		}
+		doc, err := decodeJSONMap(raw)
+		if err != nil {
+			continue
+		}
+		id := stringField(doc, "id")
+		if id == "" {
+			id = strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+		}
+		portableURIs := extractFolderURIs(doc)
+		localURIs := translateURIsToLocal(portableURIs, mapper)
+		combined := append([]string(nil), portableURIs...)
+		combined = append(combined, localURIs...)
+		out = append(out, LocalProjectInfo{
+			ID:           id,
+			Name:         stringField(doc, "name"),
+			FilePath:     fullPath,
+			FolderURIs:   combined,
+			CanonicalKey: canonicalFolderKeySet(localURIs, mapper),
+		})
+	}
+	return out, nil
+}
+
+func buildProjectTarget(id, name string, uris []string, mapper *pathmap.Mapper) ignore.ProjectTarget {
+	all := make([]string, 0, len(uris)*2)
+	seen := map[string]bool{}
+	add := func(u string) {
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		all = append(all, u)
+	}
+	for _, u := range uris {
+		add(u)
+		if mapper != nil {
+			if port, changed := mapper.ToPortable(u); changed {
+				add(port)
+			}
+			if loc, changed := mapper.ToLocal(u); changed {
+				add(loc)
+			}
+		}
+	}
+	return ignore.ProjectTarget{
+		ID:           id,
+		Name:         name,
+		URIs:         all,
+		CanonicalKey: canonicalFolderKeySet(uris, mapper),
+	}
 }
 
 // LocalProjectNames reads all project IDs -> names from a local projects dir.

@@ -120,6 +120,9 @@ agysync man -l es | man -l -
 
 ```yaml
 machine_name: linux-workstation
+tags:
+  - personal
+  - desktop
 language: auto
 color: auto
 gemini_dir: /home/user/.gemini
@@ -148,6 +151,9 @@ sync:
 
 ```yaml
 machine_name: windows-pc
+tags:
+  - personal
+  - gaming
 language: auto
 color: auto
 gemini_dir: C:\Users\user\.gemini
@@ -249,27 +255,39 @@ agysync pull
   Flags: `-r, --remote <url>`, `-m, --machine <name>`, `-p, --repo-path <path>`, `-b, --branch <branch>`, `-a, --antigravity-dir <path>`, `-d, --config-dir <path>`, `-y, --non-interactive`, `-f, --force`.
 
 - **`agysync config <list | get | set | unset>`**
-  Inspects or updates settings in an existing `config.yaml` using dot-notation keys (`machine_name`, `language`, `roots.<name>`, `sync.include_mcp_config`, etc.):
+  Inspects or updates settings in an existing `config.yaml` using dot-notation keys (`machine_name`, `tags`, `language`, `roots.<name>`, `sync.include_mcp_config`, etc.):
   - `list`: print all effective settings in `key=value` format.
   - `get <key>`: print the current value of `<key>`.
-  - `set <key> <value>` (or `set <key>=<value>`): validate and save a new value (`unset` removes `roots.<name>`, clears `remote_url`, or resets other keys to their defaults; changing `remote_url` only updates `config.yaml` and warns if an existing Git `origin` differs).
+  - `set <key> <value>` (or `set <key>=<value>`): validate and save a new value (`unset` removes `roots.<name>`, clears `remote_url` / `tags`, or resets other keys to their defaults; changing `remote_url` only updates `config.yaml` and warns if an existing Git `origin` differs).
   ```bash
   agysync config list
+  agysync config set tags personal,desktop
   agysync config set language es
   agysync config set sync.include_mcp_config true
   agysync config set roots.work /home/user/work
   agysync config unset roots.work
   ```
 
+- **`agysync ignore <init | path | show | check | edit>`**
+  Manages shared (`<repo_path>/.agysyncignore`) and optional local (`<config_dir>/.agysyncignore`) environment-scoping and ignore rules:
+  - `init`: create a commented `.agysyncignore` template (`-L, --local`, `-f, --force`).
+  - `path`: print the resolved path as raw `stdout` (`-L, --local`).
+  - `show`: print the active environment (`os`, `families`, `machine`, `tags`) and numbered rules (`-L, --local`).
+  - `check`: evaluate rules against local and repo items with `file:line` explanations and inheritance (`-s, --os <os>`, `-m, --machine <name>`, `-t, --tag <tag>`, `-a, --all`).
+  - `edit`: open `.agysyncignore` in `$VISUAL` / `$EDITOR` and validate syntax on exit (`-L, --local`).
+
 - **`agysync status`**
-  Shows (read-only) whether Antigravity is running, how many conversations are local-only, repo-only, or newer on either side, and whether any URIs lack a mapped root.
+  Shows (read-only) whether Antigravity is running, how many conversations are local-only, repo-only, or newer on either side, `.agysyncignore` filtered/stale counts, and whether any URIs lack a mapped root.
+  Flags: `-I, --no-ignore`.
 
 - **`agysync push`**
-  Takes consistent snapshots (`VACUUM INTO`), translates paths and protobufs, updates `archive/*.md`, exports projects, and runs `git commit` + `git push`. Automatically skips unchanged conversations.
+  Takes consistent snapshots (`VACUUM INTO`), translates paths and protobufs, updates `archive/*.md`, exports projects, and runs `git commit` + `git push`. Automatically skips unchanged conversations and items filtered by `.agysyncignore`.
   Flags:
   - `-o, --only <uuid>`: process only one conversation (accepts full UUID or unique prefix).
   - `-p, --pretend`: preview what would be exported without writing anything.
-  - `-P, --prune`: remove locally deleted conversations, archived `.md` files, projects, skills, global rules, and opt-in `mcp_config.json` from the sync repository and record tombstones in `deletions.json` (previewable with `--pretend`; incompatible with `--only`).
+  - `-P, --prune`: remove locally deleted conversations, archived `.md` files, projects, skills, global rules, and opt-in `mcp_config.json` from the sync repository and record tombstones in `deletions.json` (protects items excluded by `.agysyncignore`; previewable with `--pretend`; incompatible with `--only`).
+  - `--prune-ignored`: remove old repository snapshots of `[ignore]` items without touching local files or creating tombstones (never removes `[only]`/`[exclude]` items; previewable with `--pretend`; incompatible with `--only`).
+  - `-I, --no-ignore`: bypass `.agysyncignore` rules for this run.
   - `-G, --no-git-push`: create a local commit in `repo_path` without running `git push`.
   - `-t, --include-thinking`: include `<details>` reasoning blocks in exported `.md` files.
   - `-f, --force`: re-export even when timestamps and step counts have not changed.
@@ -279,8 +297,10 @@ agysync pull
   Additively imports new or newer conversations (including title/annotation renames and existing project name updates while preserving local permissions and paths). **Fails immediately if Antigravity is running.** Creates an automatic `pre-sync` backup before writing.
   Flags:
   - `-o, --only <uuid>`: import only one conversation.
-  - `-p, --pretend`: show exactly what would be imported, renamed, deduplicated, or pruned without touching `~/.gemini/`.
-  - `-P, --prune`: propagate deletions recorded in `deletions.json` to this machine without touching unpushed local items or newer local edits, with full `pre-sync` backup recovery via `restore-backup` (incompatible with `--only`).
+  - `-p, --pretend`: show exactly what would be imported, renamed, deduplicated, filtered, or pruned without touching `~/.gemini/`.
+  - `-P, --prune`: propagate deletions recorded in `deletions.json` to this machine without touching unpushed local items, newer local edits, or out-of-scope copies, with full `pre-sync` backup recovery via `restore-backup` (incompatible with `--only`).
+  - `--prune-ignored`: remove local copies of out-of-scope (`[only:...]` / `[exclude:...]`) items after creating a `pre-sync` backup (never removes `[ignore]` items; incompatible with `--only`).
+  - `-I, --no-ignore`: bypass `.agysyncignore` rules for this run.
   - `-B, --no-backup`: skip creating the automatic `pre-sync` backup.
   - `-f, --force-overwrite`: overwrite even if the local version has a newer `last_modified_time`.
   - `-r, --refresh-hub-cache`: remove `agyhub_summaries_proto.pb` (backed up first) so Antigravity rebuilds its UI cache from `conversation_summaries.db`.
@@ -296,7 +316,7 @@ agysync pull
 
 - **`agysync export-md`**
   Exports local conversations to Markdown files without needing a sync repository or Git.
-  Flags: `-d, --out <dir>` (default `./agysync-markdown-export`), `-o, --only <uuid>`, `-t, --include-thinking`.
+  Flags: `-d, --out <dir>` (default `./agysync-markdown-export`), `-o, --only <uuid>`, `-t, --include-thinking`, `-I, --no-ignore`.
 
 - **`agysync restore-backup [list | <timestamp> | latest]`**
   Lists automatic `pre-sync` backups or rolls `~/.gemini/antigravity` and `projects/` back to the exact state prior to a `pull` (including deleting files created during that `pull`, unless `-k, --keep-created` is passed).
@@ -314,11 +334,111 @@ agysync pull
 
 ---
 
+## Environment scoping and ignore rules (`.agysyncignore`)
+
+Use `.agysyncignore` when a project, conversation, skill, or customization file should only sync on specific operating systems/machines—or should never be backed up at all.
+
+Two files are supported (loaded in order; the last matching rule wins, just like `.gitignore`):
+1. **Shared (versioned in Git):** `<repo_path>/.agysyncignore` — travels automatically to all machines.
+2. **Local optional override:** `<config_dir>/.agysyncignore` (next to `config.yaml`, never committed to Git) — overrides shared rules or hides local items without naming them in Git.
+
+### Getting started
+
+```bash
+# 1. Update agysync on each machine
+go install github.com/bgaitanc/agysync/cmd/agysync@latest
+
+# 2. (Optional) Assign profile tags to this machine
+agysync config set tags personal,desktop
+
+# 3. Create the commented template in the data repo (or add --local)
+agysync ignore init
+
+# 4. Edit rules with $VISUAL / $EDITOR (syntax is validated on exit)
+agysync ignore edit
+
+# 5. Preview rules and simulate other operating systems before syncing
+agysync ignore check
+agysync ignore check --os windows
+agysync ignore check --os macos
+agysync ignore check --os freebsd
+
+# 6. Publish .agysyncignore to the repository
+agysync push -p
+agysync push
+
+# 7. Sync on other machines (with Antigravity closed)
+agysync pull -p
+agysync pull
+
+# 8. (Optional) Clean local copies of items restricted to another OS (backed up first)
+agysync pull --prune-ignored -p
+agysync pull --prune-ignored
+
+# 9. (Optional) Remove old repo snapshots of items later added under [ignore]
+agysync push --prune-ignored -p
+agysync push --prune-ignored
+```
+
+### Sections and semantics
+
+| Section | Positive rule (`pattern`) | Negated rule (`!pattern`) |
+| :--- | :--- | :--- |
+| `[ignore]` *(default)* | Skip `push`, `archive/`, and `pull` everywhere | Re-include everywhere |
+| `[only:<expr>]` | Sync where `<expr>` matches; `out_of_scope` elsewhere | Re-include everywhere |
+| `[exclude:<expr>]` | `out_of_scope` where `<expr>` matches; sync elsewhere | Re-include everywhere |
+
+### Environment selectors and entity prefixes
+
+| Kind | Syntax | Notes |
+| :--- | :--- | :--- |
+| OS (`runtime.GOOS`) | `linux`, `darwin` (`macos`), `windows` (`win`), `freebsd`, `openbsd`, `netbsd`, `dragonfly` | Also accepts `solaris`, `illumos`, `aix`, `plan9`, `android` |
+| OS families | `bsd`, `unix` | `bsd` covers FreeBSD/OpenBSD/NetBSD/DragonFly; `unix` covers Linux/macOS/BSD/etc. |
+| Identity / tags | `machine:<glob>`, `tag:<name>` | Matches `machine_name` and optional `tags` in `config.yaml` |
+| Boolean operators | `,` (OR), `+` (AND), `!` (NOT) | Example: `[only:linux+tag:work]` or `[only:unix+!macos]` |
+| Projects | `project:<name\|id\|glob>` | Conversations inherit the project rule automatically |
+| Conversations | `conv:<uuid\|prefix\|glob>`, `title:<glob>` | Direct rules override inherited project rules |
+| Paths | `path:<glob>` | Matches portable `agysync://root/...` URIs and local paths (`**` supported) |
+| Customizations | `skill:<name\|glob>`, `file:<path\|glob>` | `file:` covers `GEMINI.md`, `AGENTS.md`, `mcp_config.json`, `skills/**` |
+
+### Example `.agysyncignore`
+
+```ini
+# Never back up or pull anywhere
+[ignore]
+project:scratch-*
+title:temp debug*
+
+# Back up on Linux, protect from push --prune on Windows/macOS
+[only:linux]
+project:linux-tools
+skill:linux-packaging
+
+# Sync on Linux and any BSD system
+[only:linux,bsd]
+project:unix-scripts
+
+# Sync everywhere except Windows, but keep one cross-OS conversation
+[exclude:windows]
+project:posix-dotfiles
+!conv:deadbeef
+```
+
+### Existing items and safety guarantees
+
+- **Retroactive evaluation:** Rules apply immediately to existing projects, conversations, and skills on the next `status`, `push`, `pull`, or `ignore check`.
+- **Protected from `push --prune`:** Items marked `out_of_scope` or `ignore` are never pruned from Git when missing on another machine.
+- **Non-destructive by default:** Changing `.agysyncignore` never deletes existing local or repo copies during plain `pull`, `pull --prune`, `push`, or `push --prune`.
+- **Symmetric opt-in cleanup:** `pull --prune-ignored` removes **local** copies of `out_of_scope` items (after a `pre-sync` backup; never deletes `[ignore]`). Conversely, `push --prune-ignored` removes old **repo** snapshots of `[ignore]` items without touching local files or creating tombstones (earlier Git commits still contain previous versions).
+
+---
+
 ## Data repository layout on GitHub
 
 ```text
 antigravity-sync-data/
 ├── .gitattributes
+├── .agysyncignore
 ├── manifest.json
 ├── deletions.json
 ├── archive/

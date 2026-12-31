@@ -204,14 +204,16 @@ func (s *Style) PretendTag() string {
 
 func (s *Style) actionColorFn(action string) func(string) string {
 	switch action {
-	case "import":
+	case "import", "include":
 		return s.BoldGreen
 	case "update":
 		return s.BoldCyan
-	case "prune":
+	case "prune", "prune_ignored":
 		return s.BoldRed
-	case "skip_local_newer":
+	case "skip_local_newer", "out_of_scope":
 		return s.BoldYellow
+	case "ignore":
+		return s.BoldMagenta
 	default:
 		return s.Dim
 	}

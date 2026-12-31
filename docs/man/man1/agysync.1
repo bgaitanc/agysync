@@ -147,7 +147,40 @@ Show usage summary for \fBconfig\fR actions.
 .PP
 Show (read\-only) whether Antigravity is running, how many conversations are
 local\-only, repository\-only, or newer on either side, pending customization or
-prune actions, and any workspace URIs lacking a mapped root.
+prune actions, \fB.agysyncignore\fR filtered or stale counts, and any workspace
+URIs lacking a mapped root.
+.TP
+.BR \-I ", " \-\-no\-ignore
+Bypass \fB.agysyncignore\fR rules for this invocation.
+.SS ignore
+.B agysync ignore
+.I action
+.RI [ options ]
+.PP
+Manage shared (\fB<repo_path>/.agysyncignore\fR) and optional local
+(\fB<config_dir>/.agysyncignore\fR) scoping and ignore rules.
+.TP
+.B init
+Create a commented \fB.agysyncignore\fR template (\fB\-L, \-\-local\fR;
+\fB\-f, \-\-force\fR).
+.TP
+.B path
+Print the resolved \fB.agysyncignore\fR path to raw stdout
+(\fB\-L, \-\-local\fR).
+.TP
+.B show
+Display the active environment and parsed rules with line numbers
+(\fB\-L, \-\-local\fR).
+.TP
+.B check
+Evaluate rules across local and repository items with \fBfile:line\fR details
+and inheritance. Supports \fB\-s, \-\-os\fR \fIos\fR,
+\fB\-m, \-\-machine\fR \fIname\fR, \fB\-t, \-\-tag\fR \fItag\fR, and
+\fB\-a, \-\-all\fR.
+.TP
+.B edit
+Open \fB.agysyncignore\fR in \fB$VISUAL\fR or \fB$EDITOR\fR and validate syntax
+on exit (\fB\-L, \-\-local\fR).
 .SS push
 .B agysync push
 .RI [ options ]
@@ -166,7 +199,16 @@ Preview what would be exported or pruned without writing anything.
 Remove locally deleted conversations, archived \fB.md\fR files, projects,
 skills, global rules, and opt\-in \fBmcp_config.json\fR from the sync repository
 and record tombstones in \fBdeletions.json\fR.
+Protects items excluded by \fB.agysyncignore\fR.
 Previewable with \fB\-\-pretend\fR; incompatible with \fB\-\-only\fR.
+.TP
+.B \-\-prune\-ignored
+Remove old repository snapshots of \fB[ignore]\fR items without touching local
+files or creating tombstones. Never removes \fB[only]\fR/\fB[exclude]\fR items.
+Previewable with \fB\-\-pretend\fR; incompatible with \fB\-\-only\fR.
+.TP
+.BR \-I ", " \-\-no\-ignore
+Bypass \fB.agysyncignore\fR rules for this invocation.
 .TP
 .BR \-G ", " \-\-no\-git\-push
 Create a local commit in \fBrepo_path\fR without running \fBgit push\fR.
@@ -197,8 +239,16 @@ local files.
 .TP
 .BR \-P ", " \-\-prune
 Propagate deletions recorded in \fBdeletions.json\fR to this machine
-without touching unpushed local items or newer local edits.
-Incompatible with \fB\-\-only\fR.
+without touching unpushed local items, newer local edits, or out\-of\-scope
+items. Incompatible with \fB\-\-only\fR.
+.TP
+.B \-\-prune\-ignored
+Remove local copies of out\-of\-scope (\fB[only:...]\fR/\fB[exclude:...]\fR)
+items after creating a \fBpre\-sync\fR backup. Never removes \fB[ignore]\fR
+items. Incompatible with \fB\-\-only\fR.
+.TP
+.BR \-I ", " \-\-no\-ignore
+Bypass \fB.agysyncignore\fR rules for this invocation.
 .TP
 .BR \-B ", " \-\-no\-backup
 Skip creating the automatic \fBpre\-sync\fR backup.
@@ -260,6 +310,9 @@ Export only one conversation (full UUID or unique prefix).
 .TP
 .BR \-t ", " \-\-include\-thinking
 Include \fB<details>\fR reasoning blocks in exported Markdown files.
+.TP
+.BR \-I ", " \-\-no\-ignore
+Bypass \fB.agysyncignore\fR rules for this invocation.
 .SS restore\-backup
 .B agysync restore\-backup
 .RI [ options ]
@@ -297,6 +350,39 @@ Print the binary version, operating system, and architecture.
 .B agysync help
 .PP
 Print the root CLI usage summary.
+.SH IGNORE RULES
+\fB.agysyncignore\fR scopes projects, conversations, skills, and customization
+files by operating system, family (\fBbsd\fR, \fBunix\fR), \fBmachine:\fR, or
+\fBtag:\fR, or ignores them completely.
+Two files are loaded in order (last match wins):
+\fB<repo_path>/.agysyncignore\fR (shared in Git) and optional
+\fB<config_dir>/.agysyncignore\fR (local only, never committed).
+.PP
+Sections are \fB[ignore]\fR (default; skips push, archive, and pull),
+\fB[only:<expr>]\fR, and \fB[exclude:<expr>]\fR.
+Expressions combine \fB,\fR (OR), \fB+\fR (AND), and \fB!\fR (NOT).
+Entity prefixes are \fBproject:\fR (inherited by its conversations),
+\fBconv:\fR, \fBtitle:\fR, \fBpath:\fR, \fBskill:\fR, and \fBfile:\fR; prefix
+a rule with \fB!\fR to re\-include an item.
+.PP
+Example:
+.PP
+.EX
+[ignore]
+project:scratch\-*
+[only:linux,bsd]
+project:unix\-scripts
+[exclude:windows]
+project:posix\-dotfiles
+!conv:deadbeef
+.EE
+.PP
+Rules apply retroactively to existing items.
+Use \fBagysync pull \-\-prune\-ignored\fR to clean local copies of
+out\-of\-scope items (with \fBpre\-sync\fR backup; never deletes
+\fB[ignore]\fR), and \fBagysync push \-\-prune\-ignored\fR to drop old
+repository snapshots of \fB[ignore]\fR items without touching local files
+or tombstones.
 .SH CONFIGURATION
 Each machine stores its own local \fBconfig.yaml\fR outside the synced data
 repository. The golden rule of \fBroots\fR is that key names (\fBprojects\fR,
@@ -308,6 +394,9 @@ Example \fBconfig.yaml\fR:
 .PP
 .EX
 machine_name: linux\-workstation
+tags:
+  \- personal
+  \- desktop
 language: auto
 color: auto
 gemini_dir: /home/user/.gemini
@@ -386,6 +475,13 @@ Portable global agent instructions synced additively when
 .B ~/.gemini/antigravity\-pre\-sync\-backups
 Default directory for automatic \fBpre\-sync\fR snapshots created
 before \fBpull\fR.
+.TP
+.B <repo_path>/.agysyncignore
+Shared environment\-scoping and ignore rules versioned in the Git data repo.
+.TP
+.B <config_dir>/.agysyncignore
+Optional local override rules stored next to \fBconfig.yaml\fR (never pushed
+to Git).
 .SH EXIT STATUS
 .TP
 .B 0
@@ -427,6 +523,17 @@ View the embedded manual page in English or Spanish:
 .EX
 agysync man | man \-l \-
 agysync man \-l es | man \-l \-
+.EE
+.PP
+Initialize, check across operating systems, and publish \fB.agysyncignore\fR:
+.PP
+.EX
+agysync config set tags personal,desktop
+agysync ignore init
+agysync ignore edit
+agysync ignore check \-\-os windows
+agysync push \-\-pretend
+agysync push
 .EE
 .SH SEE ALSO
 .BR git (1),

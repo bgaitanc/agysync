@@ -148,7 +148,40 @@ Muestra el resumen de uso de las acciones de \fBconfig\fR.
 .PP
 Muestra (en solo lectura) si Antigravity está en ejecución, cuántas conversaciones
 están solo en local, solo en el repositorio o más recientes en algún lado,
-personalizaciones o podas pendientes, y cualquier URI sin raíz mapeada.
+personalizaciones o podas pendientes, conteos filtrados o antiguos de
+\fB.agysyncignore\fR, y cualquier URI sin raíz mapeada.
+.TP
+.BR \-I ", " \-\-no\-ignore
+Ignora temporalmente las reglas \fB.agysyncignore\fR en esta ejecución.
+.SS ignore
+.B agysync ignore
+.I acción
+.RI [ opciones ]
+.PP
+Gestiona las reglas compartidas (\fB<repo_path>/.agysyncignore\fR) y locales
+opcionales (\fB<config_dir>/.agysyncignore\fR) de alcance y exclusión.
+.TP
+.B init
+Crea una plantilla comentada de \fB.agysyncignore\fR (\fB\-L, \-\-local\fR;
+\fB\-f, \-\-force\fR).
+.TP
+.B path
+Imprime la ruta resuelta de \fB.agysyncignore\fR sin formato por stdout
+(\fB\-L, \-\-local\fR).
+.TP
+.B show
+Muestra el entorno activo y las reglas parseadas con número de línea
+(\fB\-L, \-\-local\fR).
+.TP
+.B check
+Evalúa las reglas sobre elementos locales y del repositorio con detalles de
+\fBarchivo:línea\fR y herencia. Admite \fB\-s, \-\-os\fR \fIso\fR,
+\fB\-m, \-\-machine\fR \fInombre\fR, \fB\-t, \-\-tag\fR \fIetiqueta\fR y
+\fB\-a, \-\-all\fR.
+.TP
+.B edit
+Abre \fB.agysyncignore\fR en \fB$VISUAL\fR o \fB$EDITOR\fR y valida la sintaxis
+al salir (\fB\-L, \-\-local\fR).
 .SS push
 .B agysync push
 .RI [ opciones ]
@@ -168,7 +201,17 @@ Muestra qué se exportaría o podaría sin escribir nada.
 Elimina del repositorio de sincronización conversaciones, archivos \fB.md\fR
 archivados, proyectos, skills, reglas globales y \fBmcp_config.json\fR (si está
 habilitado) borrados localmente, registrando tombstones en \fBdeletions.json\fR.
+Protege elementos excluidos por \fB.agysyncignore\fR.
 Previsualizable con \fB\-\-pretend\fR; incompatible con \fB\-\-only\fR.
+.TP
+.B \-\-prune\-ignored
+Retira del repositorio copias antiguas de elementos \fB[ignore]\fR sin tocar
+archivos locales ni crear tombstones. Nunca elimina elementos
+\fB[only]\fR/\fB[exclude]\fR.
+Previsualizable con \fB\-\-pretend\fR; incompatible con \fB\-\-only\fR.
+.TP
+.BR \-I ", " \-\-no\-ignore
+Ignora temporalmente las reglas \fB.agysyncignore\fR en esta ejecución.
 .TP
 .BR \-G ", " \-\-no\-git\-push
 Crea un commit local en \fBrepo_path\fR sin ejecutar \fBgit push\fR.
@@ -202,8 +245,16 @@ archivos locales.
 .TP
 .BR \-P ", " \-\-prune
 Propaga a este equipo las eliminaciones registradas en \fBdeletions.json\fR sin
-tocar elementos locales no subidos ni ediciones locales más recientes.
-Incompatible con \fB\-\-only\fR.
+tocar elementos locales no subidos, ediciones locales más recientes ni copias
+fuera de alcance. Incompatible con \fB\-\-only\fR.
+.TP
+.B \-\-prune\-ignored
+Elimina copias locales de elementos fuera de alcance
+(\fB[only:...]\fR/\fB[exclude:...]\fR) tras crear un respaldo \fBpre\-sync\fR.
+Nunca elimina elementos \fB[ignore]\fR. Incompatible con \fB\-\-only\fR.
+.TP
+.BR \-I ", " \-\-no\-ignore
+Ignora temporalmente las reglas \fB.agysyncignore\fR en esta ejecución.
 .TP
 .BR \-B ", " \-\-no\-backup
 Omite la creación del respaldo automático \fBpre\-sync\fR.
@@ -266,6 +317,9 @@ Exporta solo una conversación (UUID completo o prefijo único).
 .TP
 .BR \-t ", " \-\-include\-thinking
 Incluye bloques \fB<details>\fR de razonamiento en los Markdown exportados.
+.TP
+.BR \-I ", " \-\-no\-ignore
+Ignora temporalmente las reglas \fB.agysyncignore\fR en esta ejecución.
 .SS restore\-backup
 .B agysync restore\-backup
 .RI [ opciones ]
@@ -305,6 +359,38 @@ Imprime la versión del binario, el sistema operativo y la arquitectura.
 .B agysync help
 .PP
 Imprime el resumen de uso del CLI raíz.
+.SH REGLAS DE EXCLUSIÓN
+\fB.agysyncignore\fR acota proyectos, conversaciones, skills y archivos de
+personalización por sistema operativo, familia (\fBbsd\fR, \fBunix\fR),
+\fBmachine:\fR o \fBtag:\fR, o los ignora por completo.
+Se cargan dos archivos en orden (la última coincidencia gana):
+\fB<repo_path>/.agysyncignore\fR (compartido en Git) y el opcional
+\fB<config_dir>/.agysyncignore\fR (solo local, nunca se sube).
+.PP
+Las secciones son \fB[ignore]\fR (defecto; omite push, archive y pull),
+\fB[only:<expr>]\fR y \fB[exclude:<expr>]\fR.
+Las expresiones combinan \fB,\fR (OR), \fB+\fR (AND) y \fB!\fR (NOT).
+Los prefijos de entidad son \fBproject:\fR (heredado por sus conversaciones),
+\fBconv:\fR, \fBtitle:\fR, \fBpath:\fR, \fBskill:\fR y \fBfile:\fR; antepón
+\fB!\fR para volver a incluir un elemento.
+.PP
+Ejemplo:
+.PP
+.EX
+[ignore]
+project:scratch\-*
+[only:linux,bsd]
+project:unix\-scripts
+[exclude:windows]
+project:posix\-dotfiles
+!conv:deadbeef
+.EE
+.PP
+Las reglas aplican de forma retroactiva sobre elementos existentes.
+Usa \fBagysync pull \-\-prune\-ignored\fR para limpiar copias locales fuera de
+alcance (con respaldo \fBpre\-sync\fR; nunca borra \fB[ignore]\fR), y
+\fBagysync push \-\-prune\-ignored\fR para retirar del repositorio copias previas
+de elementos \fB[ignore]\fR sin tocar archivos locales ni tombstones.
 .SH CONFIGURACIÓN
 Cada equipo guarda su propio \fBconfig.yaml\fR local fuera del repositorio
 sincronizado. La regla de oro de \fBroots\fR es que los nombres de clave
@@ -316,6 +402,9 @@ Ejemplo de \fBconfig.yaml\fR:
 .PP
 .EX
 machine_name: linux\-workstation
+tags:
+  \- personal
+  \- desktop
 language: auto
 color: auto
 gemini_dir: /home/user/.gemini
@@ -394,6 +483,13 @@ Instrucciones globales portables sincronizadas de forma aditiva cuando
 .B ~/.gemini/antigravity\-pre\-sync\-backups
 Directorio por defecto para respaldos automáticos \fBpre\-sync\fR creados antes
 de \fBpull\fR.
+.TP
+.B <repo_path>/.agysyncignore
+Reglas compartidas de alcance por entorno y exclusión versionadas en el repo Git.
+.TP
+.B <config_dir>/.agysyncignore
+Reglas locales opcionales guardadas junto a \fBconfig.yaml\fR (nunca se suben
+a Git).
 .SH CÓDIGOS DE SALIDA
 .TP
 .B 0
@@ -436,6 +532,17 @@ Ver la página de manual embebida en inglés o español:
 .EX
 agysync man | man \-l \-
 agysync man \-l es | man \-l \-
+.EE
+.PP
+Inicializar, comprobar entre SO y publicar \fB.agysyncignore\fR:
+.PP
+.EX
+agysync config set tags personal,desktop
+agysync ignore init
+agysync ignore edit
+agysync ignore check \-\-os windows
+agysync push \-\-pretend
+agysync push
 .EE
 .SH VÉASE TAMBIÉN
 .BR git (1),

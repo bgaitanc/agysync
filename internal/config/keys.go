@@ -61,6 +61,7 @@ func parseConfigBool(raw string) (bool, bool) {
 func ListEntries(cfg *Config) []Entry {
 	entries := []Entry{
 		{Key: "machine_name", Value: cfg.MachineName},
+		{Key: "tags", Value: strings.Join(cfg.Tags, ",")},
 		{Key: "language", Value: cfg.Language},
 		{Key: "color", Value: cfg.Color},
 		{Key: "gemini_dir", Value: cfg.GeminiDir},
@@ -113,6 +114,8 @@ func GetValue(cfg *Config, key string) (string, error) {
 	switch key {
 	case "machine_name":
 		return cfg.MachineName, nil
+	case "tags":
+		return strings.Join(cfg.Tags, ","), nil
 	case "language":
 		return cfg.Language, nil
 	case "color":
@@ -200,6 +203,18 @@ func SetValue(cfg *Config, key, rawVal string) (string, error) {
 		cfg.Branch = val
 		return val, nil
 
+	case "tags":
+		if val == "" {
+			cfg.Tags = nil
+			return "", nil
+		}
+		norm, err := NormalizeTags(strings.Split(val, ","))
+		if err != nil {
+			return "", err
+		}
+		cfg.Tags = norm
+		return strings.Join(norm, ","), nil
+
 	case "language":
 		loc, ok := i18n.Normalize(val)
 		if !ok {
@@ -275,6 +290,8 @@ func UnsetValue(cfg *Config, key string) (removed bool, newVal string, err error
 	switch key {
 	case "machine_name":
 		cfg.MachineName = ""
+	case "tags":
+		cfg.Tags = nil
 	case "language":
 		cfg.Language = ""
 	case "color":

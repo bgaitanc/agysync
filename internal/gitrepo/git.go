@@ -22,6 +22,7 @@ const gitAttributesContent = `*.db binary
 *.pbtxt text eol=lf
 *.json text eol=lf
 *.md text eol=lf
+.agysyncignore text eol=lf
 `
 
 // CheckGitInstalled verifies git is available in PATH and returns its version string.
