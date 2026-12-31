@@ -2,8 +2,48 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 PREFIX ?= /usr/local
 MANDIR ?= $(PREFIX)/share/man
+REMOTE ?= origin
+RELEASE_BRANCH ?= main
 
-.PHONY: test build install build-all install-man uninstall-man clean
+RELEASE_FLAGS := --remote "$(REMOTE)" --branch "$(RELEASE_BRANCH)"
+ifeq ($(PRETEND),1)
+RELEASE_FLAGS += --pretend
+endif
+ifeq ($(NO_PUSH),1)
+RELEASE_FLAGS += --no-push
+endif
+ifeq ($(SKIP_CHECKS),1)
+RELEASE_FLAGS += --skip-checks
+endif
+
+# Only forward VERSION to `make release` when explicitly set on the command line.
+EXPLICIT_VERSION := $(if $(filter command line,$(origin VERSION)),$(VERSION),)
+
+.PHONY: help test build install build-all install-man uninstall-man clean \
+        release release-patch release-minor release-major
+
+help:
+	@echo "Build & test targets:"
+	@echo "  make test                         Run Go unit/integration tests with -race"
+	@echo "  make build                        Build local binary into bin/agysync"
+	@echo "  make install                      Install agysync into GOBIN/GOPATH"
+	@echo "  make build-all                    Cross-compile linux/windows/darwin binaries into dist/"
+	@echo "  make install-man [PREFIX=...]     Install EN and ES man pages"
+	@echo "  make uninstall-man [PREFIX=...]   Remove installed man pages"
+	@echo "  make clean                        Remove bin/ and dist/"
+	@echo ""
+	@echo "Release targets:"
+	@echo "  make release-patch                Bump patch version (vX.Y.Z -> vX.Y.(Z+1)), tag & push"
+	@echo "  make release-minor                Bump minor version (vX.Y.Z -> vX.(Y+1).0), tag & push"
+	@echo "  make release-major                Bump major version (vX.Y.Z -> v(X+1).0.0), tag & push"
+	@echo "  make release VERSION=vX.Y.Z       Create & push an explicit SemVer tag (supports pre-releases)"
+	@echo ""
+	@echo "Release options (combine with any release target):"
+	@echo "  PRETEND=1                         Run checks and show summary/commands without tagging or pushing"
+	@echo "  NO_PUSH=1                         Create the annotated local tag only (skip git push)"
+	@echo "  SKIP_CHECKS=1                     Skip local go test and multi-OS go vet checks"
+	@echo "  REMOTE=<name>                     Target git remote (default: origin)"
+	@echo "  RELEASE_BRANCH=<name>             Required branch (default: main)"
 
 test:
 	go test -v -race ./...
@@ -32,3 +72,15 @@ uninstall-man:
 
 clean:
 	rm -rf bin dist
+
+release-patch:
+	@./scripts/release.sh patch $(RELEASE_FLAGS)
+
+release-minor:
+	@./scripts/release.sh minor $(RELEASE_FLAGS)
+
+release-major:
+	@./scripts/release.sh major $(RELEASE_FLAGS)
+
+release:
+	@./scripts/release.sh $(if $(EXPLICIT_VERSION),--version "$(EXPLICIT_VERSION)",) $(RELEASE_FLAGS)
