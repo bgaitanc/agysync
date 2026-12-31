@@ -1016,11 +1016,10 @@ func TestMergeProjectsAndCrossDeviceSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := linuxA.engine.Push(PushOptions{NoGitPush: true}); err != nil {
-		t.Fatalf("initial Push failed: %v", err)
+	if err := ensureCloneForTest(t, linuxA.repoDir, bare); err != nil {
+		t.Fatalf("ensureCloneForTest(linuxA) failed: %v", err)
 	}
-	configureRepoIdentity(t, linuxA.repoDir)
-	if _, err := linuxA.engine.Push(PushOptions{Force: true}); err != nil {
+	if _, err := linuxA.engine.Push(PushOptions{}); err != nil {
 		t.Fatalf("initial Push to remote failed: %v", err)
 	}
 
@@ -1302,10 +1301,9 @@ func TestAgysyncIgnoreEndToEndMultiOS(t *testing.T) {
 	}
 
 	// 2. Initial push WITHOUT .agysyncignore so cSecret/p-secret/secret-skill exist in repo (retroactive test).
-	if _, err := linux.engine.Push(PushOptions{NoGitPush: true}); err != nil {
-		t.Fatalf("initial push: %v", err)
+	if err := ensureCloneForTest(t, linux.repoDir, bare); err != nil {
+		t.Fatalf("ensureCloneForTest(linux): %v", err)
 	}
-	configureRepoIdentity(t, linux.repoDir)
 	if _, err := linux.engine.Push(PushOptions{}); err != nil {
 		t.Fatalf("initial push remote: %v", err)
 	}
