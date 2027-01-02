@@ -81,6 +81,7 @@ Las salidas crudas de \fBman\fR y \fBconfig get\fR nunca llevan color.
 .TP
 .BR \-h ", " \-\-help
 Muestra la ayuda de uso del comando raíz o del subcomando indicado y termina.
+En Windows, \fB/?\fR también funciona como alias de \fB\-\-help\fR.
 .TP
 .BR \-v ", " \-\-version
 Imprime la versión instalada de \fBagysync\fR, el sistema operativo y la
@@ -361,11 +362,18 @@ Imprime la URL autenticada sin abrir el navegador predeterminado.
 .B agysync man
 .RI [ opciones ]
 .PP
-Imprime la página de manual
+Muestra la página de manual
 .BR agysync (1)
-embebida en formato roff por salida estándar, respetando \fB\-l, \-\-lang\fR y
-\fBAGYSYNC_LANG\fR (no requiere \fBconfig.yaml\fR).
-Redirige a \fBman \-l \-\fR para verla de forma interactiva.
+embebida, respetando \fB\-l, \-\-lang\fR y \fBAGYSYNC_LANG\fR (no requiere
+\fBconfig.yaml\fR).
+En terminales interactivas abre
+.BR man (1)
+si está disponible o usa el renderizador roff y paginador integrado
+(\fB$PAGER\fR, \fBless\fR o \fBmore\fR en Windows).
+En pipes o redirecciones imprime el código roff crudo sin códigos ANSI.
+.TP
+.BR \-r ", " \-\-raw
+Imprime el código roff crudo por salida estándar sin formatear ni paginar.
 .SS version
 .B agysync version
 .PP
@@ -545,8 +553,9 @@ agysync push \-\-prune \-\-pretend
 Ver la página de manual embebida en inglés o español:
 .PP
 .EX
-agysync man | man \-l \-
-agysync man \-l es | man \-l \-
+agysync man
+agysync man \-l es
+agysync man \-\-raw > agysync.1
 .EE
 .PP
 Inicializar, comprobar entre SO y publicar \fB.agysyncignore\fR:

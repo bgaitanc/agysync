@@ -100,9 +100,12 @@ make install-man PREFIX=~/.local
 man agysync
 man -L es agysync
 
-# O leer la página de manual embebida directamente desde el binario (útil tras `go install`)
-agysync man | man -l -
-agysync man -l es | man -l -
+# Leer la página de manual embebida directamente desde el binario (formateo automático en TTY, incluido Windows)
+agysync man
+agysync man -l es
+
+# Imprimir el código roff crudo (pipes, redirecciones o --raw)
+agysync man --raw > agysync.1
 ```
 
 ---
@@ -329,13 +332,14 @@ agysync pull
   - `--port <puerto>`: Puerto TCP local en `127.0.0.1` (`0` = puerto efímero aleatorio, por defecto).
   - `-n, --no-open`: Imprime la URL autenticada sin abrir el navegador predeterminado automáticamente.
 
-- **`agysync man`**
-  Imprime la página de manual `agysync(1)` embebida en formato roff, respetando `-l, --lang` y `AGYSYNC_LANG` (redirige a `man -l -` para verla interactivamente).
+- **`agysync man [opciones]`**
+  Muestra la página de manual `agysync(1)` embebida, respetando `-l, --lang` y `AGYSYNC_LANG`. En terminales interactivas abre `man(1)` si está disponible o usa el renderizador roff y paginador integrado (`$PAGER`, `less` o `more` en Windows). En pipes o redirecciones imprime el código roff crudo sin códigos ANSI.
+  - `-r, --raw`: Imprime el código roff crudo en `stdout` sin formatear ni paginar.
 
 - **`agysync version`**
   Muestra la versión, sistema operativo y arquitectura del binario (también `-v, --version`).
 
-*(Todos los subcomandos aceptan los flags globales `-c, --config <ruta>`, `-l, --lang <en|es|auto>`, `--color <auto|always|never>` (también `y`/`n`; detecta TTY automáticamente y respeta `NO_COLOR`) y `-h, --help` antes o después del subcomando. Los flags cortos pueden agruparse al estilo POSIX, por ejemplo `agysync push -pP`, `agysync pull -fPr` o `agysync push -ftm "quick sync"`.)*
+*(Todos los subcomandos aceptan los flags globales `-c, --config <ruta>`, `-l, --lang <en|es|auto>`, `--color <auto|always|never>` (también `y`/`n`; detecta TTY automáticamente y respeta `NO_COLOR`) y `-h, --help` antes o después del subcomando. En Windows también se acepta `/?` como alias de `--help`. Los flags cortos pueden agruparse al estilo POSIX, por ejemplo `agysync push -pP`, `agysync pull -fPr` o `agysync push -ftm "quick sync"`.)*
 
 ---
 

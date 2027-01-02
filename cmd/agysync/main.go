@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 
 	"github.com/spf13/pflag"
 
@@ -82,7 +83,38 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	return runWithContext(context.Background(), args, in, out, errOut)
 }
 
+func normalizeHelpArgs(goos string, args []string) []string {
+	if goos != "windows" {
+		return args
+	}
+	var out []string
+	for i, a := range args {
+		if a == "--" {
+			if out != nil {
+				out = append(out, args[i:]...)
+			}
+			break
+		}
+		if a == "/?" {
+			if out == nil {
+				out = make([]string, 0, len(args))
+				out = append(out, args[:i]...)
+			}
+			out = append(out, "--help")
+			continue
+		}
+		if out != nil {
+			out = append(out, a)
+		}
+	}
+	if out == nil {
+		return args
+	}
+	return out
+}
+
 func runWithContext(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
+	args = normalizeHelpArgs(runtime.GOOS, args)
 	rootFS := pflag.NewFlagSet("agysync", pflag.ContinueOnError)
 	rootFS.SetInterspersed(false)
 	rootFS.SetOutput(io.Discard)
@@ -180,7 +212,7 @@ func runWithContext(ctx context.Context, args []string, in io.Reader, out, errOu
 	case "ui":
 		return cmdUI(ctx, opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "man":
-		return cmdMan(opts, subArgs, out, errOut, tr, errStyle)
+		return cmdMan(opts, subArgs, in, out, errOut, tr, outStyle, errStyle)
 	default:
 		fmt.Fprintln(errOut, errStyle.ErrorLine(tr.T(i18n.KeyCLIUnknownSubcommand, sub)))
 		fmt.Fprintln(errOut)

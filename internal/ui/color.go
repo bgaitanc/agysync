@@ -76,6 +76,12 @@ func IsTerminal(w io.Writer) bool {
 	return isTerminal(w)
 }
 
+// TerminalWidth returns the column width of w if it is an interactive terminal,
+// or 0 if the width cannot be determined.
+func TerminalWidth(w io.Writer) int {
+	return terminalWidth(w)
+}
+
 // ShouldSpin reports whether animated progress output should be rendered on w.
 // Unlike ShouldColor, NO_COLOR and --color never do not disable spinning; only
 // non-interactive writers and TERM=dumb disable it.

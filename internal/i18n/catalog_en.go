@@ -28,7 +28,7 @@ Commands:
   restore-backup  List or restore an automatic pre-sync backup
   doctor          Verify dependencies, SQLite integrity, path roots, and remote access
   ui              Start the embedded local web UI on 127.0.0.1
-  man             Print the manual page in roff format (pipe to "man -l -")
+  man             Display the embedded manual page (formatted on TTY, or raw roff)
   version         Print the installed version
 
 Global options:
@@ -310,8 +310,10 @@ Run "agysync ignore <action> --help" for action-specific options.`,
 	KeyDoctorRepoNotCloned: "repo_path not cloned yet: %s (will be cloned on first push/pull)",
 
 	// man command
-	KeyManUsageHeader: "Usage: agysync man [options]\n\nPrint the embedded agysync(1) manual page in roff format.",
+	KeyManUsageHeader: "Usage: agysync man [options]\n\nDisplay the embedded agysync(1) manual page formatted on interactive terminals\n(using man(1) when available, or the built-in renderer and pager on Windows),\nor print raw roff source when piped, redirected, or with --raw.",
+	KeyManFlagRaw:     "Print raw roff source to stdout without formatting or paging",
 	KeyManArgsErr:     "man does not accept positional arguments",
+	KeyManViewerErr:   "Error launching man viewer: %v",
 
 	// ui command
 	KeyUIUsageHeader:     "Usage: agysync ui [options]\n\nStart the embedded local web UI strictly on 127.0.0.1.",

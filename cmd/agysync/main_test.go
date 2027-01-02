@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1127,5 +1129,295 @@ func TestUISubcommandFlagsAndHelp(t *testing.T) {
 	errOut.Reset()
 	if code := run([]string{"ui", "extra-arg", "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 2 {
 		t.Fatalf("positional arg exit = %d, want 2 (err=%q)", code, errOut.String())
+	}
+}
+
+func TestCLIManInteractiveAndFallback(t *testing.T) {
+	t.Setenv(config.EnvConfigPath, filepath.Join(t.TempDir(), "nonexistent.yaml"))
+	t.Setenv(config.EnvLanguage, "")
+	t.Setenv(config.EnvColor, "")
+	t.Setenv(ui.EnvNoColor, "")
+	t.Setenv("PAGER", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	origInteractive := manIsInteractive
+	origWidth := manTermWidth
+	origLookPath := manLookPath
+	origStat := manStat
+	origGOOS := manGOOS
+	origRunSys := manRunSystemMan
+	origRunPager := manRunTextPager
+	t.Cleanup(func() {
+		manIsInteractive = origInteractive
+		manTermWidth = origWidth
+		manLookPath = origLookPath
+		manStat = origStat
+		manGOOS = origGOOS
+		manRunSystemMan = origRunSys
+		manRunTextPager = origRunPager
+	})
+
+	manTermWidth = func(io.Writer) int { return 80 }
+	manGOOS = func() string { return "linux" }
+
+	t.Run("TERM=dumb disables default interactive detection", func(t *testing.T) {
+		t.Setenv("TERM", "dumb")
+		var buf bytes.Buffer
+		if origInteractive(&buf) {
+			t.Fatalf("expected non-interactive when TERM=dumb")
+		}
+	})
+
+	t.Run("TTY with system man EN and ES cleans temp dir", func(t *testing.T) {
+		manIsInteractive = func(io.Writer) bool { return true }
+		manLookPath = func(file string) (string, error) {
+			if file == "man" {
+				return "/usr/bin/man", nil
+			}
+			return "", exec.ErrNotFound
+		}
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"man", "-l", "en"}, manpages.EN},
+			{[]string{"man", "-l", "es"}, manpages.ES},
+		} {
+			var gotBin, gotPath, gotContent string
+			var out, errOut bytes.Buffer
+			manRunSystemMan = func(manBin, filePath string, _ io.Reader, _, _ io.Writer) error {
+				gotBin = manBin
+				gotPath = filePath
+				b, err := os.ReadFile(filePath)
+				if err != nil {
+					return err
+				}
+				gotContent = string(b)
+				return nil
+			}
+			manRunTextPager = func(string, []string, string, io.Writer, io.Writer) error {
+				t.Fatalf("unexpected fallback pager call when system man exists")
+				return nil
+			}
+
+			code := run(tc.args, strings.NewReader(""), &out, &errOut)
+			if code != 0 || errOut.Len() != 0 {
+				t.Fatalf("%v failed: code=%d err=%q", tc.args, code, errOut.String())
+			}
+			if gotBin != "/usr/bin/man" {
+				t.Fatalf("got manBin=%q, want /usr/bin/man", gotBin)
+			}
+			if filepath.Base(gotPath) != "agysync.1" {
+				t.Fatalf("got temp file base=%q, want agysync.1", filepath.Base(gotPath))
+			}
+			if gotContent != tc.want {
+				t.Fatalf("%v temp file content mismatch (got %d bytes, want %d bytes)", tc.args, len(gotContent), len(tc.want))
+			}
+			if _, err := os.Stat(filepath.Dir(gotPath)); !os.IsNotExist(err) {
+				t.Fatalf("expected temp dir %q to be deleted after exit, stat err=%v", filepath.Dir(gotPath), err)
+			}
+		}
+	})
+
+	t.Run("TTY with -r and --raw bypasses viewer and ignores --color always", func(t *testing.T) {
+		manIsInteractive = func(io.Writer) bool { return true }
+		manLookPath = func(file string) (string, error) {
+			return "/usr/bin/" + file, nil
+		}
+		manRunSystemMan = func(string, string, io.Reader, io.Writer, io.Writer) error {
+			t.Fatalf("unexpected system man call with raw flag")
+			return nil
+		}
+		manRunTextPager = func(string, []string, string, io.Writer, io.Writer) error {
+			t.Fatalf("unexpected pager call with raw flag")
+			return nil
+		}
+		for _, args := range [][]string{
+			{"man", "-r", "-l", "en"},
+			{"man", "--raw", "--color", "always", "-l", "en"},
+		} {
+			var out, errOut bytes.Buffer
+			code := run(args, strings.NewReader(""), &out, &errOut)
+			if code != 0 || errOut.Len() != 0 || out.String() != manpages.EN {
+				t.Fatalf("%v failed: code=%d err=%q len=%d", args, code, errOut.String(), out.Len())
+			}
+		}
+	})
+
+	t.Run("TTY without man uses less -R with ANSI when color enabled", func(t *testing.T) {
+		manIsInteractive = func(io.Writer) bool { return true }
+		manLookPath = func(file string) (string, error) {
+			if file == "less" {
+				return "/usr/bin/less", nil
+			}
+			return "", exec.ErrNotFound
+		}
+		var gotBin string
+		var gotArgs []string
+		var gotText string
+		manRunTextPager = func(bin string, pagerArgs []string, text string, _, _ io.Writer) error {
+			gotBin = bin
+			gotArgs = slices.Clone(pagerArgs)
+			gotText = text
+			return nil
+		}
+		var out, errOut bytes.Buffer
+		if code := run([]string{"man", "-l", "en", "--color", "always"}, strings.NewReader(""), &out, &errOut); code != 0 || errOut.Len() != 0 {
+			t.Fatalf("man fallback less failed: code=%d err=%q", code, errOut.String())
+		}
+		if gotBin != "/usr/bin/less" || !slices.Equal(gotArgs, []string{"-R"}) {
+			t.Fatalf("got pager=%q args=%v, want /usr/bin/less [-R]", gotBin, gotArgs)
+		}
+		if !strings.Contains(gotText, "\x1b[") || !strings.Contains(ui.StripANSI(gotText), "SYNOPSIS") {
+			t.Fatalf("expected ANSI-styled rendered text for less -R")
+		}
+	})
+
+	t.Run("TTY without man or less uses more without ANSI", func(t *testing.T) {
+		manIsInteractive = func(io.Writer) bool { return true }
+		manGOOS = func() string { return "windows" }
+		manLookPath = func(file string) (string, error) {
+			if file == "more" {
+				return `C:\Windows\System32\more.com`, nil
+			}
+			return "", exec.ErrNotFound
+		}
+		var gotBin string
+		var gotArgs []string
+		var gotText string
+		manRunTextPager = func(bin string, pagerArgs []string, text string, _, _ io.Writer) error {
+			gotBin = bin
+			gotArgs = slices.Clone(pagerArgs)
+			gotText = text
+			return nil
+		}
+		var out, errOut bytes.Buffer
+		if code := run([]string{"man", "-l", "es", "--color", "always"}, strings.NewReader(""), &out, &errOut); code != 0 || errOut.Len() != 0 {
+			t.Fatalf("man fallback more failed: code=%d err=%q", code, errOut.String())
+		}
+		if gotBin != `C:\Windows\System32\more.com` || len(gotArgs) != 0 {
+			t.Fatalf("got pager=%q args=%v, want more.com []", gotBin, gotArgs)
+		}
+		if strings.Contains(gotText, "\x1b[") {
+			t.Fatalf("more pager must not receive ANSI escape sequences")
+		}
+		if !strings.Contains(gotText, "SINOPSIS") {
+			t.Fatalf("expected rendered ES man page for more")
+		}
+	})
+
+	t.Run("TTY honors PAGER env var", func(t *testing.T) {
+		manIsInteractive = func(io.Writer) bool { return true }
+		manGOOS = func() string { return "linux" }
+		t.Setenv("PAGER", "less -FRX")
+		manLookPath = func(file string) (string, error) {
+			if file == "less" {
+				return "/opt/bin/less", nil
+			}
+			return "", exec.ErrNotFound
+		}
+		var gotBin string
+		var gotArgs []string
+		manRunTextPager = func(bin string, pagerArgs []string, _ string, _, _ io.Writer) error {
+			gotBin = bin
+			gotArgs = slices.Clone(pagerArgs)
+			return nil
+		}
+		var out, errOut bytes.Buffer
+		if code := run([]string{"man", "-l", "en"}, strings.NewReader(""), &out, &errOut); code != 0 {
+			t.Fatalf("PAGER=less failed: code=%d err=%q", code, errOut.String())
+		}
+		if gotBin != "/opt/bin/less" || !slices.Equal(gotArgs, []string{"-FRX"}) {
+			t.Fatalf("got pager=%q args=%v, want /opt/bin/less [-FRX]", gotBin, gotArgs)
+		}
+
+		t.Setenv("PAGER", "my-pager --plain")
+		manLookPath = func(file string) (string, error) {
+			if file == "my-pager" {
+				return "/opt/bin/my-pager", nil
+			}
+			return "", exec.ErrNotFound
+		}
+		var gotText string
+		manRunTextPager = func(bin string, pagerArgs []string, text string, _, _ io.Writer) error {
+			gotBin = bin
+			gotArgs = slices.Clone(pagerArgs)
+			gotText = text
+			return nil
+		}
+		out.Reset()
+		errOut.Reset()
+		if code := run([]string{"man", "-l", "en", "--color", "always"}, strings.NewReader(""), &out, &errOut); code != 0 {
+			t.Fatalf("custom PAGER failed: code=%d err=%q", code, errOut.String())
+		}
+		if gotBin != "/opt/bin/my-pager" || !slices.Equal(gotArgs, []string{"--plain"}) {
+			t.Fatalf("got custom pager=%q args=%v", gotBin, gotArgs)
+		}
+		if strings.Contains(gotText, "\x1b[") {
+			t.Fatalf("custom pager without -R should not receive ANSI sequences")
+		}
+	})
+
+	t.Run("TTY without man or pagers writes rendered output directly", func(t *testing.T) {
+		manIsInteractive = func(io.Writer) bool { return true }
+		manLookPath = func(string) (string, error) {
+			return "", exec.ErrNotFound
+		}
+		var out, errOut bytes.Buffer
+		if code := run([]string{"man", "-l", "en", "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 0 || errOut.Len() != 0 {
+			t.Fatalf("direct rendered output failed: code=%d err=%q", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "AGYSYNC(1)") || strings.Contains(out.String(), ".TH AGYSYNC") {
+			t.Fatalf("expected rendered man page on stdout")
+		}
+	})
+
+	t.Run("TTY with system man error prints error and cleans temp dir", func(t *testing.T) {
+		manIsInteractive = func(io.Writer) bool { return true }
+		manLookPath = func(file string) (string, error) {
+			if file == "man" {
+				return "/usr/bin/man", nil
+			}
+			return "", exec.ErrNotFound
+		}
+		var tempPath string
+		manRunSystemMan = func(_, filePath string, _ io.Reader, _, _ io.Writer) error {
+			tempPath = filePath
+			return errors.New("viewer boom")
+		}
+		var out, errOut bytes.Buffer
+		code := run([]string{"man", "-l", "en", "--color", "never"}, strings.NewReader(""), &out, &errOut)
+		if code != 1 {
+			t.Fatalf("expected exit 1, got %d", code)
+		}
+		if !strings.Contains(errOut.String(), "viewer boom") {
+			t.Fatalf("expected viewer error in stderr, got %q", errOut.String())
+		}
+		if tempPath != "" {
+			if _, err := os.Stat(filepath.Dir(tempPath)); !os.IsNotExist(err) {
+				t.Fatalf("expected temp dir %q cleaned on error, stat err=%v", filepath.Dir(tempPath), err)
+			}
+		}
+	})
+}
+
+func TestNormalizeHelpArgsWindows(t *testing.T) {
+	cases := []struct {
+		goos string
+		in   []string
+		want []string
+	}{
+		{"windows", []string{"/?"}, []string{"--help"}},
+		{"windows", []string{"push", "/?"}, []string{"push", "--help"}},
+		{"windows", []string{"--", "/?"}, []string{"--", "/?"}},
+		{"windows", []string{"push", "/?", "--", "/?"}, []string{"push", "--help", "--", "/?"}},
+		{"linux", []string{"/?"}, []string{"/?"}},
+		{"darwin", []string{"push", "/?"}, []string{"push", "/?"}},
+	}
+	for _, tc := range cases {
+		got := normalizeHelpArgs(tc.goos, tc.in)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("normalizeHelpArgs(%q, %v) = %v, want %v", tc.goos, tc.in, got, tc.want)
+		}
 	}
 }

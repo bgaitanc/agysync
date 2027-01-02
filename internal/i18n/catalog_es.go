@@ -28,7 +28,7 @@ Comandos:
   restore-backup  Lista o restaura un respaldo automático pre-sync
   doctor          Verifica dependencias, integridad SQLite, rutas y acceso remoto
   ui              Inicia la interfaz web local embebida en 127.0.0.1
-  man             Imprime la página de manual en formato roff (redirige a "man -l -")
+  man             Muestra la página de manual embebida (formateada en TTY o roff crudo)
   version         Muestra la versión instalada
 
 Opciones globales:
@@ -310,8 +310,10 @@ Ejecuta "agysync ignore <acción> --help" para ver detalles de cada acción.`,
 	KeyDoctorRepoNotCloned: "repo_path aún no clonado: %s (se clonará en el primer push/pull)",
 
 	// man command
-	KeyManUsageHeader: "Uso: agysync man [opciones]\n\nImprime la página de manual agysync(1) embebida en formato roff.",
+	KeyManUsageHeader: "Uso: agysync man [opciones]\n\nMuestra la página de manual agysync(1) embebida formateada en terminales\ninteractivas (con man(1) si existe, o renderizador y paginador integrado en\nWindows), o imprime roff crudo en pipes, redirecciones o con --raw.",
+	KeyManFlagRaw:     "Imprimir el código roff crudo en stdout sin formatear ni paginar",
 	KeyManArgsErr:     "man no acepta argumentos posicionales",
+	KeyManViewerErr:   "Error al ejecutar el visor man: %v",
 
 	// ui command
 	KeyUIUsageHeader:     "Uso: agysync ui [opciones]\n\nInicia la interfaz web local embebida únicamente en 127.0.0.1.",

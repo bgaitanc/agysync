@@ -100,9 +100,12 @@ make install-man PREFIX=~/.local
 man agysync
 man -L es agysync
 
-# Or read the embedded man page directly from the binary (useful after `go install`)
-agysync man | man -l -
-agysync man -l es | man -l -
+# Read the embedded man page directly from the binary (auto-formatted on TTY, including Windows)
+agysync man
+agysync man -l es
+
+# Print raw roff source (pipes, redirects, or --raw)
+agysync man --raw > agysync.1
 ```
 
 ---
@@ -329,13 +332,14 @@ agysync pull
   - `--port <port>`: Local TCP port on `127.0.0.1` (`0` = random ephemeral port, default).
   - `-n, --no-open`: Print the authenticated URL without opening the default browser automatically.
 
-- **`agysync man`**
-  Prints the embedded `agysync(1)` manual page in roff format, honoring `-l, --lang` and `AGYSYNC_LANG` (pipe to `man -l -` to view interactively).
+- **`agysync man [options]`**
+  Displays the embedded `agysync(1)` manual page, honoring `-l, --lang` and `AGYSYNC_LANG`. On interactive terminals, it launches `man(1)` when available or falls back to the built-in roff renderer and pager (`$PAGER`, `less`, or `more` on Windows). When piped or redirected, it prints raw roff source without ANSI codes.
+  - `-r, --raw`: Print the raw roff source to `stdout` without formatting or paging.
 
 - **`agysync version`**
   Prints the binary version, OS, and architecture (also `-v, --version`).
 
-*(All subcommands accept global flags `-c, --config <path>`, `-l, --lang <en|es|auto>`, `--color <auto|always|never>` (also `y`/`n`; auto-detects TTY and honors `NO_COLOR`), and `-h, --help` before or after the subcommand. Short flags can be bundled in POSIX style, e.g. `agysync push -pP`, `agysync pull -fPr`, or `agysync push -ftm "quick sync"`.)*
+*(All subcommands accept global flags `-c, --config <path>`, `-l, --lang <en|es|auto>`, `--color <auto|always|never>` (also `y`/`n`; auto-detects TTY and honors `NO_COLOR`), and `-h, --help` before or after the subcommand. On Windows, `/?` is also accepted as an alias for `--help`. Short flags can be bundled in POSIX style, e.g. `agysync push -pP`, `agysync pull -fPr`, or `agysync push -ftm "quick sync"`.)*
 
 ---
 

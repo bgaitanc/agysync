@@ -259,7 +259,9 @@ const (
 
 	// man command
 	KeyManUsageHeader Key = "man.usage_header"
+	KeyManFlagRaw     Key = "man.flag.raw"
 	KeyManArgsErr     Key = "man.args_err"
+	KeyManViewerErr   Key = "man.viewer_err"
 
 	// ui command
 	KeyUIUsageHeader     Key = "ui.usage_header"
