@@ -177,10 +177,12 @@ flowchart TD
 - **2A.4 — Pulido UX y paridad final:**
   - [x] Buscador/filtro en tablas del Dashboard y selección puntual (`only_uuids`) para `push`/`pull`.
   - [x] Vista de Ayuda / Acerca de integrada.
+  - [x] Endurecimiento web y accesibilidad moderna: CSP estricta (`style-src 'self'`, `script-src 'self'` con `/theme-init.js` anti-FOUC, `object-src 'none'`, `base-uri 'none'`, `form-action 'self'`, `COOP`/`CORP`/`Permissions-Policy` y `Sec-Fetch-Site` + `Vary` en `/api/*`), tema nativo `color-scheme` + `light-dark()`, `<dialog>` nativos (`closedby` + fallback ligero), `<progress>` nativo, toasts en `popover="manual"`, WCAG (contraste ≥ 3:1 en controles, `:focus-visible`, `rem`, `forced-colors`, ARIA, IME-safe), `Intl.DateTimeFormat`, `visibilitychange` y `content-visibility: auto`.
   - [x] Actualizar documentación bilingüe (`README.md`, `README.es.md`, man pages EN/ES si aplica) y validar con `npm run check && npm run build`, `go test -race ./...` y `make build-all`.
 
 ### Fase 2B — Cliente de escritorio nativo con Wails (`desktop/` aislado)
 > *Objetivo:* entregar una app de escritorio nativa con ventana propia y diálogos del SO reutilizando el 100% del frontend Vue 3 de Fase 1/2A, manteniendo `cmd/agysync` 100% `CGO_ENABLED=0`.
+> *Política de WebViews (WebKitGTK, WKWebView, WebView2):* cero polyfills npm adicionales; se usan APIs Baseline Widely Available directamente y las características Newly Available / Limited (`closedby`, `popover="manual"`, `content-visibility`, `ariaNotify`) cuentan con degradación progresiva o fallbacks nativos ligeros (≤ 20 líneas) bajo CSP estricta `style-src 'self'`.
 
 - **2B.1 — Módulo aislado `desktop/`:**
   - [ ] Inicializar `desktop/go.mod` importando el núcleo `github.com/bgaitanc/agysync/internal/app` (o `replace ..`) con Wails (`v2` estable o `v3`) para que `go install github.com/bgaitanc/agysync/cmd/agysync@latest` nunca arrastre CGo ni WebKitGTK.

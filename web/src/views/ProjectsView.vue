@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, useId } from 'vue';
 import { apiClient } from '../lib/api/client';
 import type { MergeProjectsReport, ProjectListItem, RunningProcessInfo } from '../lib/api/types';
 import { useI18n } from '../composables/useI18n';
@@ -15,6 +15,10 @@ defineProps<{
 const { t } = useI18n();
 const { activeJob, onJobDone } = useEvents();
 const toast = useToast();
+
+const sourceFieldId = useId();
+const targetFieldId = useId();
+const newNameFieldId = useId();
 
 const projects = ref<ProjectListItem[]>([]);
 const loading = ref(true);
@@ -120,35 +124,42 @@ onUnmounted(() => {
         <p class="muted">{{ t('projects.subtitle') }}</p>
       </div>
       <div class="spacer" />
-      <button class="btn" :disabled="loading" @click="load">{{ t('status.refresh') }}</button>
+      <button type="button" class="btn" :disabled="loading" @click="load">{{ t('status.refresh') }}</button>
     </div>
 
     <div v-if="running" class="banner banner-warn">{{ t('projects.runningWarn') }}</div>
-    <div v-if="errorMsg" class="banner banner-error">{{ errorMsg }}</div>
+    <div v-if="errorMsg" class="banner banner-error" role="alert">{{ errorMsg }}</div>
 
     <section class="card">
       <div v-if="loading" class="empty-state">{{ t('status.loading') }}</div>
       <div v-else-if="!projects.length" class="empty-state">{{ t('projects.empty') }}</div>
-      <div v-else class="table-wrap">
+      <div
+        v-else
+        class="table-wrap"
+        tabindex="0"
+        role="region"
+        :aria-label="t('projects.tableCaption')"
+      >
         <table>
+          <caption class="visually-hidden">{{ t('projects.tableCaption') }}</caption>
           <thead>
             <tr>
-              <th>ID</th>
-              <th>Name</th>
-              <th>Convs</th>
-              <th>Folders</th>
+              <th scope="col">{{ t('projects.colID') }}</th>
+              <th scope="col">{{ t('projects.colName') }}</th>
+              <th scope="col">{{ t('projects.colConvs') }}</th>
+              <th scope="col">{{ t('projects.colFolders') }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="p in projects" :key="p.id">
               <td class="mono">{{ p.id }}</td>
               <td>
-                <span style="font-weight: 600">{{ p.name || t('status.untitled') }}</span>
+                <span class="fw-semibold">{{ p.name || t('status.untitled') }}</span>
                 <StatusBadge
                   v-if="p.duplicate_folder"
                   variant="dup"
                   :label="t('projects.duplicate')"
-                  style="margin-left: 8px"
+                  class="ml-sm"
                 />
               </td>
               <td class="muted">{{ t('projects.conversations', { n: p.conversation_count }) }}</td>
@@ -165,8 +176,8 @@ onUnmounted(() => {
       <h2>{{ t('projects.mergeTitle') }}</h2>
       <div class="form-grid">
         <div class="field">
-          <label>{{ t('projects.source') }}</label>
-          <select v-model="sourceId" class="select" @change="preview = null">
+          <label :for="sourceFieldId">{{ t('projects.source') }}</label>
+          <select :id="sourceFieldId" v-model="sourceId" class="select" @change="preview = null">
             <option value="">—</option>
             <option v-for="p in projects" :key="p.id" :value="p.id">
               {{ p.name || p.id }} ({{ p.conversation_count }}) — {{ p.id }}
@@ -174,8 +185,8 @@ onUnmounted(() => {
           </select>
         </div>
         <div class="field">
-          <label>{{ t('projects.target') }}</label>
-          <select v-model="targetId" class="select" @change="preview = null">
+          <label :for="targetFieldId">{{ t('projects.target') }}</label>
+          <select :id="targetFieldId" v-model="targetId" class="select" @change="preview = null">
             <option value="">—</option>
             <option v-for="p in projects" :key="p.id" :value="p.id">
               {{ p.name || p.id }} ({{ p.conversation_count }}) — {{ p.id }}
@@ -184,28 +195,29 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="field" style="max-width: 360px">
-        <label>{{ t('projects.newName') }}</label>
-        <input v-model="newName" class="input" @input="preview = null" />
+      <div class="field max-w-md">
+        <label :for="newNameFieldId">{{ t('projects.newName') }}</label>
+        <input :id="newNameFieldId" v-model="newName" class="input" @input="preview = null" />
       </div>
 
-      <div class="row" style="gap: 18px">
+      <div class="row gap-lg">
         <label class="toggle"><input v-model="noBackup" type="checkbox" /><span>{{ t('projects.noBackup') }}</span></label>
         <label class="toggle"><input v-model="noRepoCleanup" type="checkbox" /><span>{{ t('projects.noRepoCleanup') }}</span></label>
       </div>
 
       <div class="row">
-        <button class="btn" :disabled="!canPreview" @click="runPreview">
+        <button type="button" class="btn" :disabled="!canPreview" @click="runPreview">
           {{ t('projects.previewBtn') }}
         </button>
         <button
+          type="button"
           class="btn btn-primary"
           :disabled="!preview || Boolean(running) || Boolean(activeJob)"
           @click="confirmOpen = true"
         >
           {{ t('projects.applyBtn') }}
         </button>
-        <span v-if="!preview" class="muted" style="font-size: 12.5px">
+        <span v-if="!preview" class="muted text-sm">
           {{ t('projects.previewHint') }}
         </span>
       </div>
@@ -223,7 +235,7 @@ onUnmounted(() => {
             }}
           </strong>
         </div>
-        <ul v-if="preview.moved_conversations?.length" style="margin: 4px 0 0 18px; padding: 0">
+        <ul v-if="preview.moved_conversations?.length" class="list-compact mt-xs">
           <li v-for="mc in preview.moved_conversations" :key="mc.id">
             <span class="mono">{{ mc.id.slice(0, 8) }}</span> — {{ mc.title || t('status.untitled') }}
           </li>

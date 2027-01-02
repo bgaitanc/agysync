@@ -5,13 +5,14 @@ import type { BackupSummary, RunningProcessInfo } from '../lib/api/types';
 import { useI18n } from '../composables/useI18n';
 import { useEvents } from '../composables/useEvents';
 import { useToast } from '../composables/useToast';
+import { formatLocalDateTime } from '../lib/formatDate';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 
 defineProps<{
   running: RunningProcessInfo | null;
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const { activeJob, onJobDone } = useEvents();
 const toast = useToast();
 
@@ -21,6 +22,10 @@ const keepCreated = ref(false);
 const loading = ref(true);
 const errorMsg = ref('');
 const targetToRestore = ref<string | null>(null);
+
+function fmtDate(raw: string) {
+  return formatLocalDateTime(raw, locale.value);
+}
 
 async function load() {
   loading.value = true;
@@ -74,16 +79,16 @@ onUnmounted(() => {
       <div>
         <h1>{{ t('backups.title') }}</h1>
         <p class="muted">{{ t('backups.subtitle') }}</p>
-        <p v-if="backupDir" class="muted mono" style="margin-top: 4px">
+        <p v-if="backupDir" class="muted mono mt-xs">
           {{ t('backups.dirLabel', { dir: backupDir }) }}
         </p>
       </div>
       <div class="spacer" />
-      <button class="btn" :disabled="loading" @click="load">{{ t('status.refresh') }}</button>
+      <button type="button" class="btn" :disabled="loading" @click="load">{{ t('status.refresh') }}</button>
     </div>
 
     <div v-if="running" class="banner banner-warn">{{ t('backups.lockedWarn') }}</div>
-    <div v-if="errorMsg" class="banner banner-error">{{ errorMsg }}</div>
+    <div v-if="errorMsg" class="banner banner-error" role="alert">{{ errorMsg }}</div>
 
     <section class="card stack">
       <label class="toggle">
@@ -93,25 +98,41 @@ onUnmounted(() => {
 
       <div v-if="loading" class="empty-state">{{ t('status.loading') }}</div>
       <div v-else-if="!backups.length" class="empty-state">{{ t('backups.empty') }}</div>
-      <div v-else class="table-wrap">
+      <div
+        v-else
+        class="table-wrap"
+        tabindex="0"
+        role="region"
+        :aria-label="t('backups.tableCaption')"
+      >
         <table>
+          <caption class="visually-hidden">{{ t('backups.tableCaption') }}</caption>
           <thead>
             <tr>
-              <th>{{ t('backups.colTimestamp') }}</th>
-              <th>{{ t('backups.colDate') }}</th>
-              <th>{{ t('backups.colFiles') }}</th>
-              <th />
+              <th scope="col">{{ t('backups.colTimestamp') }}</th>
+              <th scope="col">{{ t('backups.colDate') }}</th>
+              <th scope="col">{{ t('backups.colFiles') }}</th>
+              <th scope="col"><span class="visually-hidden">{{ t('backups.restore') }}</span></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="b in backups" :key="b.timestamp">
               <td class="mono"><strong>{{ b.timestamp }}</strong></td>
-              <td class="muted">{{ new Date(b.created_at).toISOString().replace('T', ' ').slice(0, 19) }} UTC</td>
+              <td class="muted nowrap">
+                <time
+                  :datetime="fmtDate(b.created_at).dateTime || undefined"
+                  :title="fmtDate(b.created_at).utcIso || undefined"
+                >
+                  {{ fmtDate(b.created_at).display }}
+                </time>
+              </td>
               <td>{{ b.file_count }}</td>
-              <td style="text-align: right">
+              <td class="text-right">
                 <button
+                  type="button"
                   class="btn btn-sm btn-primary"
                   :disabled="Boolean(running) || Boolean(activeJob)"
+                  :aria-label="t('backups.restoreAria', { ts: b.timestamp })"
                   @click="targetToRestore = b.timestamp"
                 >
                   {{ t('backups.restore') }}

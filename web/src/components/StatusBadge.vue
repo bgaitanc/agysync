@@ -16,7 +16,7 @@ defineProps<{
   gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 0.72rem;
   font-weight: 650;
   white-space: nowrap;
   letter-spacing: 0.01em;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, useId, watch } from 'vue';
 import { apiClient } from '../lib/api/client';
 import type { ManBlock, ManDocument, ManSection, ManSpan } from '../lib/api/types';
 import { useI18n } from '../composables/useI18n';
@@ -14,12 +14,15 @@ const props = defineProps<{
 }>();
 
 const { t, locale } = useI18n();
+const searchInputId = useId();
 
 const doc = ref<ManDocument | null>(null);
 const loading = ref(false);
 const errorMsg = ref('');
 const searchQuery = ref('');
 const activeSectionId = ref('');
+
+let observer: IntersectionObserver | null = null;
 
 function spansToText(spans?: ManSpan[]): string {
   if (!spans) return '';
@@ -57,6 +60,26 @@ const filteredSections = computed<ManSection[]>(() => {
   return out;
 });
 
+function setupScrollspy() {
+  observer?.disconnect();
+  observer = null;
+  if (typeof IntersectionObserver === 'undefined') return;
+  const targets = document.querySelectorAll<HTMLElement>('.man-section[data-sec-id]');
+  if (!targets.length) return;
+  observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          const id = (entry.target as HTMLElement).dataset.secId;
+          if (id) activeSectionId.value = id;
+        }
+      }
+    },
+    { rootMargin: '-15% 0px -65% 0px', threshold: 0 }
+  );
+  for (const el of targets) observer.observe(el);
+}
+
 async function loadManual() {
   loading.value = true;
   errorMsg.value = '';
@@ -77,7 +100,9 @@ function scrollToSection(id: string) {
   activeSectionId.value = id;
   const el = document.getElementById(`man-sec-${id}`);
   if (el) {
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+    el.focus({ preventScroll: true });
   }
 }
 
@@ -88,6 +113,16 @@ watch(
   },
   { immediate: true }
 );
+
+watch(filteredSections, async () => {
+  await nextTick();
+  setupScrollspy();
+});
+
+onUnmounted(() => {
+  observer?.disconnect();
+  observer = null;
+});
 </script>
 
 <template>
@@ -126,41 +161,50 @@ watch(
         </div>
       </div>
 
-      <p class="muted" style="font-size: 12.5px">{{ t('help.securityNote') }}</p>
+      <p class="muted text-sm">{{ t('help.securityNote') }}</p>
     </section>
 
-    <div v-if="errorMsg" class="banner banner-error">{{ errorMsg }}</div>
+    <div v-if="errorMsg" class="banner banner-error" role="alert">{{ errorMsg }}</div>
     <div v-else-if="loading && !doc" class="empty-state">{{ t('status.loading') }}</div>
 
     <!-- Manual Viewer -->
     <div v-else-if="doc" class="manual-layout">
-      <aside class="card manual-toc">
+      <nav class="card manual-toc" :aria-label="t('help.tocTitle')">
         <h3>{{ t('help.tocTitle') }}</h3>
         <div class="toc-list">
           <button
             v-for="sec in filteredSections"
             :key="sec.id"
+            type="button"
             class="toc-item"
             :class="{ active: activeSectionId === sec.id }"
+            :aria-current="activeSectionId === sec.id ? 'true' : undefined"
             @click="scrollToSection(sec.id)"
           >
             {{ sec.heading }}
           </button>
         </div>
-      </aside>
+      </nav>
 
       <section class="card manual-body stack">
-        <div class="row">
+        <search class="row">
+          <label :for="searchInputId" class="visually-hidden">
+            {{ t('help.searchLabel') }}
+          </label>
           <input
+            :id="searchInputId"
             v-model="searchQuery"
-            class="input"
-            style="max-width: 360px"
+            type="search"
+            class="input max-w-md"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
             :placeholder="t('help.searchPlaceholder')"
           />
-          <span v-if="searchQuery.trim()" class="muted" style="font-size: 12.5px">
+          <span v-if="searchQuery.trim()" class="muted text-sm">
             {{ t('help.matchesCount', { n: filteredSections.length }) }}
           </span>
-        </div>
+        </search>
 
         <div v-if="!filteredSections.length" class="empty-state">
           {{ t('help.noMatches') }}
@@ -170,6 +214,8 @@ watch(
           v-for="sec in filteredSections"
           :id="`man-sec-${sec.id}`"
           :key="sec.id"
+          :data-sec-id="sec.id"
+          tabindex="-1"
           class="man-section"
         >
           <h2 class="man-heading">{{ sec.heading }}</h2>
@@ -227,7 +273,7 @@ watch(
   grid-column: 1 / -1;
 }
 .about-label {
-  font-size: 11.5px;
+  font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
@@ -259,7 +305,8 @@ watch(
   text-align: left;
   padding: 5px 8px;
   border-radius: var(--radius-sm);
-  font-size: 12.5px;
+  font-family: inherit;
+  font-size: 0.78rem;
   cursor: pointer;
 }
 .toc-item:hover { background: var(--bg-muted); color: var(--text); }
@@ -279,23 +326,28 @@ watch(
   border-bottom: 1px solid var(--border);
   scroll-margin-top: 18px;
 }
+.man-section:nth-of-type(n + 3) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 320px;
+}
 .man-section:last-child {
   border-bottom: none;
   padding-bottom: 0;
 }
 .man-heading {
-  font-size: 16px;
+  font-size: 1rem;
   color: var(--accent);
   letter-spacing: 0.01em;
 }
 .man-subheading {
-  font-size: 14px;
+  font-size: 0.875rem;
   margin-top: 6px;
   color: var(--cyan);
 }
 .man-para {
   margin: 0;
   line-height: 1.6;
+  text-wrap: pretty;
 }
 .man-def {
   margin: 0;
@@ -307,7 +359,7 @@ watch(
 }
 .man-term {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 0.78rem;
 }
 .man-desc {
   margin: 0;
@@ -315,6 +367,7 @@ watch(
   color: var(--text);
   line-height: 1.55;
   white-space: pre-line;
+  text-wrap: pretty;
 }
 @media (max-width: 900px) {
   .manual-layout {

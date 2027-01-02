@@ -1,13 +1,28 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, useId } from 'vue';
 import { apiClient } from '../lib/api/client';
 import type { Config, Locale, RemoteMismatchInfo } from '../lib/api/types';
 import { useI18n } from '../composables/useI18n';
 import { useToast } from '../composables/useToast';
+import { useTheme, type ThemePreference } from '../composables/useTheme';
 import FolderPickerModal from '../components/FolderPickerModal.vue';
 
 const { t, setLocale } = useI18n();
 const toast = useToast();
+const { preference: themePref, systemDark, setPreference: setThemePref } = useTheme();
+
+const machineNameId = useId();
+const languageId = useId();
+const colorModeId = useId();
+const uiThemeId = useId();
+const newTagId = useId();
+const tagsHintId = useId();
+const remoteUrlId = useId();
+const branchId = useId();
+const newRootNameId = useId();
+const newRootPathId = useId();
+const maxFileSizeId = useId();
+const keepBackupsId = useId();
 
 const cfg = ref<Config | null>(null);
 const configPath = ref('');
@@ -26,6 +41,19 @@ const pickerKey = ref('');
 const rootEntries = computed(() =>
   Object.entries(cfg.value?.roots ?? {}).sort(([a], [b]) => a.localeCompare(b))
 );
+
+const systemThemeLabel = computed(() =>
+  t('settings.uiThemeSystem', {
+    current: systemDark.value ? t('settings.uiThemeDark') : t('settings.uiThemeLight'),
+  })
+);
+
+function onUiThemeChange(event: Event) {
+  const val = (event.target as HTMLSelectElement).value;
+  if (val === 'light' || val === 'dark' || val === 'system') {
+    setThemePref(val as ThemePreference);
+  }
+}
 
 async function load() {
   loading.value = true;
@@ -119,12 +147,12 @@ onMounted(load);
     <div>
       <h1>{{ t('settings.title') }}</h1>
       <p class="muted">{{ t('settings.subtitle') }}</p>
-      <p v-if="configPath" class="muted mono" style="margin-top: 4px">
+      <p v-if="configPath" class="muted mono mt-xs">
         {{ t('settings.configPath', { path: configPath }) }}
       </p>
     </div>
 
-    <div v-if="errorMsg" class="banner banner-error">{{ errorMsg }}</div>
+    <div v-if="errorMsg" class="banner banner-error" role="alert">{{ errorMsg }}</div>
     <div v-if="mismatch" class="banner banner-warn">
       {{
         t('settings.remoteMismatch', {
@@ -142,17 +170,30 @@ onMounted(load);
         <h2>{{ t('settings.identity') }}</h2>
         <div class="form-grid">
           <div class="field">
-            <label>machine_name</label>
+            <label :for="machineNameId">machine_name</label>
             <div class="field-row">
-              <input v-model="cfg.machine_name" class="input mono" />
-              <button class="btn btn-sm" @click="saveKey('machine_name', cfg.machine_name)">
+              <input
+                :id="machineNameId"
+                v-model="cfg.machine_name"
+                class="input mono"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                class="btn btn-sm"
+                :aria-label="t('settings.saveKeyAria', { key: 'machine_name' })"
+                @click="saveKey('machine_name', cfg.machine_name)"
+              >
                 {{ t('status.save') }}
               </button>
             </div>
           </div>
           <div class="field">
-            <label>language</label>
+            <label :for="languageId">language</label>
             <select
+              :id="languageId"
               :value="cfg.language || 'auto'"
               class="select"
               @change="saveKey('language', ($event.target as HTMLSelectElement).value)"
@@ -163,8 +204,9 @@ onMounted(load);
             </select>
           </div>
           <div class="field">
-            <label>{{ t('settings.colorMode') }}</label>
+            <label :for="colorModeId">{{ t('settings.colorMode') }}</label>
             <select
+              :id="colorModeId"
               :value="cfg.color || 'auto'"
               class="select"
               @change="saveKey('color', ($event.target as HTMLSelectElement).value)"
@@ -174,26 +216,50 @@ onMounted(load);
               <option value="never">never</option>
             </select>
           </div>
+          <div class="field">
+            <label :for="uiThemeId">{{ t('settings.uiTheme') }}</label>
+            <select
+              :id="uiThemeId"
+              :value="themePref"
+              class="select"
+              @change="onUiThemeChange"
+            >
+              <option value="system">{{ systemThemeLabel }}</option>
+              <option value="light">{{ t('settings.uiThemeLight') }}</option>
+              <option value="dark">{{ t('settings.uiThemeDark') }}</option>
+            </select>
+          </div>
         </div>
 
         <div class="field">
-          <label>{{ t('settings.tags') }}</label>
-          <div class="row" style="gap: 6px">
-            <span v-for="tag in cfg.tags ?? []" :key="tag" class="chip mono">
+          <label :for="newTagId">{{ t('settings.tags') }}</label>
+          <span :id="tagsHintId" class="muted text-xs">{{ t('settings.tagsHint') }}</span>
+          <div v-if="cfg.tags?.length" class="row gap-sm mt-xs">
+            <span v-for="tag in cfg.tags ?? []" :key="tag" class="chip chip-tag mono">
               {{ tag }}
-              <button class="chip-x" @click="removeTag(tag)">✕</button>
+              <button
+                type="button"
+                class="chip-clear"
+                :aria-label="t('settings.removeTagAria', { tag })"
+                @click="removeTag(tag)"
+              >
+                <span aria-hidden="true">✕</span>
+              </button>
             </span>
           </div>
-          <div class="field-row" style="max-width: 320px; margin-top: 6px">
+          <form class="field-row max-w-md mt-sm" @submit.prevent="addTag">
             <input
+              :id="newTagId"
               v-model="newTag"
               class="input mono"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              :aria-describedby="tagsHintId"
               :placeholder="t('settings.addTag')"
-              @keyup.enter="addTag"
             />
-            <button class="btn btn-sm" @click="addTag">{{ t('status.add') }}</button>
-          </div>
-          <span class="muted" style="font-size: 12px">{{ t('settings.tagsHint') }}</span>
+            <button type="submit" class="btn btn-sm">{{ t('status.add') }}</button>
+          </form>
         </div>
       </section>
 
@@ -211,13 +277,23 @@ onMounted(load);
           :key="item.key"
           class="field"
         >
-          <label class="mono">{{ item.key }}</label>
+          <label :for="`dir-${item.key}`" class="mono">{{ item.key }}</label>
           <div class="field-row">
-            <input :value="item.val" class="input mono" readonly />
-            <button class="btn btn-sm" @click="openPicker(item.key, item.val)">
+            <input :id="`dir-${item.key}`" :value="item.val" class="input mono" readonly />
+            <button
+              type="button"
+              class="btn btn-sm"
+              :aria-label="t('settings.browseKeyAria', { key: item.key })"
+              @click="openPicker(item.key, item.val)"
+            >
               {{ t('status.browse') }}
             </button>
-            <button class="btn btn-sm" @click="unsetKey(item.key)">
+            <button
+              type="button"
+              class="btn btn-sm"
+              :aria-label="t('settings.resetKeyAria', { key: item.key })"
+              @click="unsetKey(item.key)"
+            >
               {{ t('status.reset') }}
             </button>
           </div>
@@ -228,22 +304,51 @@ onMounted(load);
       <section class="card stack">
         <h2>{{ t('settings.gitSection') }}</h2>
         <div class="field">
-          <label class="mono">remote_url</label>
+          <label :for="remoteUrlId" class="mono">remote_url</label>
           <div class="field-row">
-            <input v-model="cfg.remote_url" class="input mono" />
-            <button class="btn btn-sm" @click="saveKey('remote_url', cfg.remote_url)">
+            <input
+              :id="remoteUrlId"
+              v-model="cfg.remote_url"
+              class="input mono"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+            <button
+              type="button"
+              class="btn btn-sm"
+              :aria-label="t('settings.saveKeyAria', { key: 'remote_url' })"
+              @click="saveKey('remote_url', cfg.remote_url)"
+            >
               {{ t('status.save') }}
             </button>
-            <button class="btn btn-sm" @click="unsetKey('remote_url')">
+            <button
+              type="button"
+              class="btn btn-sm"
+              :aria-label="t('settings.resetKeyAria', { key: 'remote_url' })"
+              @click="unsetKey('remote_url')"
+            >
               {{ t('status.reset') }}
             </button>
           </div>
         </div>
-        <div class="field" style="max-width: 260px">
-          <label class="mono">branch</label>
+        <div class="field max-w-sm">
+          <label :for="branchId" class="mono">branch</label>
           <div class="field-row">
-            <input v-model="cfg.branch" class="input mono" />
-            <button class="btn btn-sm" @click="saveKey('branch', cfg.branch)">
+            <input
+              :id="branchId"
+              v-model="cfg.branch"
+              class="input mono"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+            <button
+              type="button"
+              class="btn btn-sm"
+              :aria-label="t('settings.saveKeyAria', { key: 'branch' })"
+              @click="saveKey('branch', cfg.branch)"
+            >
               {{ t('status.save') }}
             </button>
           </div>
@@ -253,26 +358,38 @@ onMounted(load);
       <!-- Portable Roots -->
       <section class="card stack">
         <h2>{{ t('settings.rootsSection') }}</h2>
-        <div class="table-wrap">
+        <div
+          class="table-wrap"
+          tabindex="0"
+          role="region"
+          :aria-label="t('settings.rootsTableCaption')"
+        >
           <table>
+            <caption class="visually-hidden">{{ t('settings.rootsTableCaption') }}</caption>
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Path</th>
-                <th />
+                <th scope="col">{{ t('settings.colRootName') }}</th>
+                <th scope="col">{{ t('settings.colRootPath') }}</th>
+                <th scope="col"><span class="visually-hidden">{{ t('settings.colActions') }}</span></th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="[name, path] in rootEntries" :key="name">
                 <td class="mono">{{ name }}</td>
                 <td class="mono">{{ path }}</td>
-                <td style="text-align: right; white-space: nowrap">
-                  <button class="btn btn-sm" @click="openPicker(`roots.${name}`, path)">
+                <td class="text-right nowrap">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :aria-label="t('settings.browseKeyAria', { key: `roots.${name}` })"
+                    @click="openPicker(`roots.${name}`, path)"
+                  >
                     {{ t('status.browse') }}
                   </button>
                   <button
-                    class="btn btn-sm"
-                    style="margin-left: 6px"
+                    type="button"
+                    class="btn btn-sm ml-xs"
+                    :aria-label="t('settings.removeRootAria', { name })"
                     @click="unsetKey(`roots.${name}`)"
                   >
                     {{ t('status.remove') }}
@@ -282,21 +399,37 @@ onMounted(load);
             </tbody>
           </table>
         </div>
-        <div class="field-row">
+        <form class="field-row" @submit.prevent="addRoot">
+          <label :for="newRootNameId" class="visually-hidden">{{ t('init.rootNamePlaceholder') }}</label>
           <input
+            :id="newRootNameId"
             v-model="newRootName"
-            class="input mono"
-            style="max-width: 160px"
+            class="input mono max-w-xs"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
             :placeholder="t('init.rootNamePlaceholder')"
           />
+          <label :for="newRootPathId" class="visually-hidden">{{ t('init.rootPathPlaceholder') }}</label>
           <input
+            :id="newRootPathId"
             v-model="newRootPath"
             class="input mono"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
             :placeholder="t('init.rootPathPlaceholder')"
           />
-          <button class="btn btn-sm" @click="openPicker('__new_root__', '')">…</button>
-          <button class="btn btn-primary btn-sm" @click="addRoot">{{ t('status.add') }}</button>
-        </div>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :aria-label="t('settings.browseKeyAria', { key: 'roots' })"
+            @click="openPicker('__new_root__', '')"
+          >
+            …
+          </button>
+          <button type="submit" class="btn btn-primary btn-sm">{{ t('status.add') }}</button>
+        </form>
       </section>
 
       <!-- Sync options -->
@@ -353,21 +486,31 @@ onMounted(load);
           </label>
         </div>
 
-        <div class="form-grid" style="max-width: 440px">
+        <div class="form-grid max-w-xl">
           <div class="field">
-            <label>{{ t('settings.maxFileSizeMB') }}</label>
+            <label :for="maxFileSizeId">{{ t('settings.maxFileSizeMB') }}</label>
             <div class="field-row">
-              <input v-model.number="cfg.sync.max_file_size_mb" type="number" min="1" class="input" />
-              <button class="btn btn-sm" @click="saveKey('sync.max_file_size_mb', String(cfg.sync.max_file_size_mb))">
+              <input :id="maxFileSizeId" v-model.number="cfg.sync.max_file_size_mb" type="number" min="1" class="input" />
+              <button
+                type="button"
+                class="btn btn-sm"
+                :aria-label="t('settings.saveKeyAria', { key: 'sync.max_file_size_mb' })"
+                @click="saveKey('sync.max_file_size_mb', String(cfg.sync.max_file_size_mb))"
+              >
                 {{ t('status.save') }}
               </button>
             </div>
           </div>
           <div class="field">
-            <label>{{ t('settings.keepBackups') }}</label>
+            <label :for="keepBackupsId">{{ t('settings.keepBackups') }}</label>
             <div class="field-row">
-              <input v-model.number="cfg.sync.keep_pre_sync_backups" type="number" min="1" class="input" />
-              <button class="btn btn-sm" @click="saveKey('sync.keep_pre_sync_backups', String(cfg.sync.keep_pre_sync_backups))">
+              <input :id="keepBackupsId" v-model.number="cfg.sync.keep_pre_sync_backups" type="number" min="1" class="input" />
+              <button
+                type="button"
+                class="btn btn-sm"
+                :aria-label="t('settings.saveKeyAria', { key: 'sync.keep_pre_sync_backups' })"
+                @click="saveKey('sync.keep_pre_sync_backups', String(cfg.sync.keep_pre_sync_backups))"
+              >
                 {{ t('status.save') }}
               </button>
             </div>
@@ -390,23 +533,5 @@ onMounted(load);
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
-}
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--cyan-soft);
-  color: var(--cyan);
-  font-size: 12px;
-}
-.chip-x {
-  border: none;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  padding: 0;
-  font-size: 11px;
 }
 </style>

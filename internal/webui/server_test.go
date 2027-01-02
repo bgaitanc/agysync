@@ -182,11 +182,34 @@ func TestSecurityTokenCookieHostOriginAndCSRF(t *testing.T) {
 		t.Fatalf("bad Origin status = %d, want 403", resp.StatusCode)
 	}
 
-	// 7. Valid authenticated GET /api/v1/meta
-	resp = doAPI(t, ts, http.MethodGet, "/api/v1/meta", cookie, nil, nil)
+	// 7. Valid authenticated GET /api/v1/meta + strict security headers
+	resp = doAPI(t, ts, http.MethodGet, "/api/v1/meta", cookie, map[string]string{
+		"Sec-Fetch-Site": "same-origin",
+	}, nil)
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("meta status = %d, want 200", resp.StatusCode)
+	}
+	csp := resp.Header.Get("Content-Security-Policy")
+	if strings.Contains(csp, "'unsafe-inline'") {
+		t.Fatalf("CSP must not contain 'unsafe-inline': %q", csp)
+	}
+	for _, want := range []string{"style-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'"} {
+		if !strings.Contains(csp, want) {
+			t.Fatalf("CSP missing %q: %q", want, csp)
+		}
+	}
+	if got := resp.Header.Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
+		t.Fatalf("COOP = %q, want same-origin", got)
+	}
+	if got := resp.Header.Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+		t.Fatalf("CORP = %q, want same-origin", got)
+	}
+	if got := resp.Header.Get("Permissions-Policy"); !strings.Contains(got, "camera=()") {
+		t.Fatalf("Permissions-Policy = %q, want camera=()", got)
+	}
+	if got := resp.Header.Get("Vary"); !strings.Contains(got, "Sec-Fetch-Site") {
+		t.Fatalf("Vary = %q, want Sec-Fetch-Site", got)
 	}
 	var meta map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
@@ -194,6 +217,33 @@ func TestSecurityTokenCookieHostOriginAndCSRF(t *testing.T) {
 	}
 	if meta["version"] != "test-1.0.0" || meta["config_exists"] != true {
 		t.Fatalf("unexpected meta payload: %+v", meta)
+	}
+
+	// 8. Fetch Metadata rejects cross-site GET /api/* before session check (403)
+	resp = doAPI(t, ts, http.MethodGet, "/api/v1/meta", cookie, map[string]string{
+		"Sec-Fetch-Site": "cross-site",
+	}, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site authenticated GET meta status = %d, want 403", resp.StatusCode)
+	}
+	resp = doAPI(t, ts, http.MethodGet, "/api/v1/meta", nil, map[string]string{
+		"Sec-Fetch-Site": "cross-site",
+	}, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site unauthenticated GET meta status = %d, want 403", resp.StatusCode)
+	}
+
+	// 9. Static anti-FOUC script served from embed.FS
+	resp = doAPI(t, ts, http.MethodGet, "/theme-init.js", nil, nil, nil)
+	scriptBytes, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || len(scriptBytes) == 0 {
+		t.Fatalf("GET /theme-init.js = status %d len %d, want 200 non-empty", resp.StatusCode, len(scriptBytes))
 	}
 }
 

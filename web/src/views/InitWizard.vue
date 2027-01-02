@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { nextTick, onMounted, ref, useId, watch } from 'vue';
 import { apiClient } from '../lib/api/client';
 import type { Config, Locale } from '../lib/api/types';
 import { useI18n } from '../composables/useI18n';
@@ -14,6 +14,19 @@ const emit = defineEmits<{
 const { t, setLocale } = useI18n();
 const toast = useToast();
 const { onJobDone } = useEvents();
+
+const languageId = useId();
+const machineNameId = useId();
+const machineHintId = useId();
+const agyDirId = useId();
+const cfgDirId = useId();
+const newRootNameId = useId();
+const newRootPathId = useId();
+const remoteUrlId = useId();
+const branchId = useId();
+const repoPathId = useId();
+
+const stepHeadingRef = ref<HTMLHeadingElement | null>(null);
 
 const step = ref(1);
 const loading = ref(true);
@@ -35,6 +48,11 @@ const newRootPath = ref('');
 const pickerOpen = ref(false);
 const pickerInitial = ref('');
 const pickerTarget = ref<'agy' | 'cfg' | 'repo' | 'newRoot' | number>('agy');
+
+watch(step, async () => {
+  await nextTick();
+  stepHeadingRef.value?.focus({ preventScroll: true });
+});
 
 function openPicker(target: typeof pickerTarget.value, initial: string) {
   pickerTarget.value = target;
@@ -142,54 +160,95 @@ async function submit() {
         <p class="muted">{{ t('init.subtitle') }}</p>
       </div>
 
-      <div class="steps">
-        <button
-          v-for="(label, idx) in [t('init.step1'), t('init.step2'), t('init.step3'), t('init.step4')]"
-          :key="idx"
-          class="step-pill"
-          :class="{ active: step === idx + 1, done: step > idx + 1 }"
-          @click="step = idx + 1"
-        >
-          <span>{{ idx + 1 }}.</span> {{ label }}
-        </button>
-      </div>
+      <nav :aria-label="t('init.stepsLabel')">
+        <ol class="steps">
+          <li
+            v-for="(label, idx) in [t('init.step1'), t('init.step2'), t('init.step3'), t('init.step4')]"
+            :key="idx"
+          >
+            <button
+              type="button"
+              class="step-pill"
+              :class="{ active: step === idx + 1, done: step > idx + 1 }"
+              :aria-current="step === idx + 1 ? 'step' : undefined"
+              @click="step = idx + 1"
+            >
+              <span>{{ idx + 1 }}.</span> {{ label }}
+            </button>
+          </li>
+        </ol>
+      </nav>
 
-      <div v-if="errorMsg" class="banner banner-error">{{ errorMsg }}</div>
+      <div v-if="errorMsg" class="banner banner-error" role="alert">{{ errorMsg }}</div>
       <div v-if="loading" class="empty-state">{{ t('status.loading') }}</div>
 
       <template v-else>
         <!-- Step 1: Identity -->
         <div v-if="step === 1" class="stack">
+          <h2 ref="stepHeadingRef" tabindex="-1">{{ t('init.step1') }}</h2>
           <div class="field">
-            <label>{{ t('init.language') }}</label>
-            <select v-model="language" class="select" @change="setLocale(language)">
+            <label :for="languageId">{{ t('init.language') }}</label>
+            <select :id="languageId" v-model="language" class="select" @change="setLocale(language)">
               <option value="en">English (en)</option>
               <option value="es">Español (es)</option>
             </select>
           </div>
           <div class="field">
-            <label>{{ t('init.machineName') }}</label>
-            <input v-model="machineName" class="input" />
-            <span class="muted" style="font-size: 12px">{{ t('init.machineHint') }}</span>
+            <label :for="machineNameId">{{ t('init.machineName') }}</label>
+            <span :id="machineHintId" class="muted text-xs">{{ t('init.machineHint') }}</span>
+            <input
+              :id="machineNameId"
+              v-model="machineName"
+              class="input"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              :aria-describedby="machineHintId"
+            />
           </div>
         </div>
 
         <!-- Step 2: Paths & Roots -->
         <div v-if="step === 2" class="stack">
+          <h2 ref="stepHeadingRef" tabindex="-1">{{ t('init.step2') }}</h2>
           <div class="field">
-            <label>{{ t('init.antigravityDir') }}</label>
+            <label :for="agyDirId">{{ t('init.antigravityDir') }}</label>
             <div class="field-row">
-              <input v-model="antigravityDir" class="input mono" />
-              <button class="btn" @click="openPicker('agy', antigravityDir)">
+              <input
+                :id="agyDirId"
+                v-model="antigravityDir"
+                class="input mono"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                class="btn"
+                :aria-label="t('init.browseDirAria', { key: 'antigravity_dir' })"
+                @click="openPicker('agy', antigravityDir)"
+              >
                 {{ t('status.browse') }}
               </button>
             </div>
           </div>
           <div class="field">
-            <label>{{ t('init.configDir') }}</label>
+            <label :for="cfgDirId">{{ t('init.configDir') }}</label>
             <div class="field-row">
-              <input v-model="configDir" class="input mono" />
-              <button class="btn" @click="openPicker('cfg', configDir)">
+              <input
+                :id="cfgDirId"
+                v-model="configDir"
+                class="input mono"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                class="btn"
+                :aria-label="t('init.browseDirAria', { key: 'config_dir' })"
+                @click="openPicker('cfg', configDir)"
+              >
                 {{ t('status.browse') }}
               </button>
             </div>
@@ -197,46 +256,118 @@ async function submit() {
 
           <div class="stack-sm">
             <h3>{{ t('init.detectedRoots') }}</h3>
-            <p class="muted" style="font-size: 12px">{{ t('init.rootsHint') }}</p>
+            <p class="muted text-xs">{{ t('init.rootsHint') }}</p>
             <div v-for="(r, i) in roots" :key="i" class="field-row">
-              <input v-model="r.name" class="input mono" style="max-width: 150px" />
-              <input v-model="r.path" class="input mono" />
-              <button class="btn btn-sm" @click="openPicker(i, r.path)">…</button>
-              <button class="btn btn-sm" @click="removeRoot(i)">✕</button>
-            </div>
-            <div class="field-row">
               <input
-                v-model="newRootName"
+                v-model="r.name"
+                class="input mono max-w-xs"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                :aria-label="t('init.rootNamePlaceholder')"
+              />
+              <input
+                v-model="r.path"
                 class="input mono"
-                style="max-width: 150px"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                :aria-label="t('init.rootPathPlaceholder')"
+              />
+              <button
+                type="button"
+                class="btn btn-sm"
+                :aria-label="t('init.browseRootAria', { name: r.name || String(i + 1) })"
+                @click="openPicker(i, r.path)"
+              >
+                …
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm icon-btn"
+                :aria-label="t('init.removeRootAria', { name: r.name || String(i + 1) })"
+                @click="removeRoot(i)"
+              >
+                <span aria-hidden="true">✕</span>
+              </button>
+            </div>
+            <form class="field-row" @submit.prevent="addRoot">
+              <label :for="newRootNameId" class="visually-hidden">{{ t('init.rootNamePlaceholder') }}</label>
+              <input
+                :id="newRootNameId"
+                v-model="newRootName"
+                class="input mono max-w-xs"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
                 :placeholder="t('init.rootNamePlaceholder')"
               />
+              <label :for="newRootPathId" class="visually-hidden">{{ t('init.rootPathPlaceholder') }}</label>
               <input
+                :id="newRootPathId"
                 v-model="newRootPath"
                 class="input mono"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
                 :placeholder="t('init.rootPathPlaceholder')"
               />
-              <button class="btn btn-sm" @click="openPicker('newRoot', '')">…</button>
-              <button class="btn btn-sm" @click="addRoot">{{ t('status.add') }}</button>
-            </div>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :aria-label="t('init.browseDirAria', { key: 'roots' })"
+                @click="openPicker('newRoot', '')"
+              >
+                …
+              </button>
+              <button type="submit" class="btn btn-sm">{{ t('status.add') }}</button>
+            </form>
           </div>
         </div>
 
         <!-- Step 3: Git -->
         <div v-if="step === 3" class="stack">
+          <h2 ref="stepHeadingRef" tabindex="-1">{{ t('init.step3') }}</h2>
           <div class="field">
-            <label>{{ t('init.remoteUrl') }}</label>
-            <input v-model="remoteUrl" class="input mono" placeholder="git@github.com:user/repo.git" />
+            <label :for="remoteUrlId">{{ t('init.remoteUrl') }}</label>
+            <input
+              :id="remoteUrlId"
+              v-model="remoteUrl"
+              class="input mono"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="git@github.com:user/repo.git"
+            />
           </div>
           <div class="field">
-            <label>{{ t('init.branch') }}</label>
-            <input v-model="branch" class="input mono" />
+            <label :for="branchId">{{ t('init.branch') }}</label>
+            <input
+              :id="branchId"
+              v-model="branch"
+              class="input mono"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
           </div>
           <div class="field">
-            <label>{{ t('init.repoPath') }}</label>
+            <label :for="repoPathId">{{ t('init.repoPath') }}</label>
             <div class="field-row">
-              <input v-model="repoPath" class="input mono" />
-              <button class="btn" @click="openPicker('repo', repoPath)">
+              <input
+                :id="repoPathId"
+                v-model="repoPath"
+                class="input mono"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                class="btn"
+                :aria-label="t('init.browseDirAria', { key: 'repo_path' })"
+                @click="openPicker('repo', repoPath)"
+              >
                 {{ t('status.browse') }}
               </button>
             </div>
@@ -249,27 +380,36 @@ async function submit() {
 
         <!-- Step 4: Review -->
         <div v-if="step === 4" class="stack-sm">
+          <h2 ref="stepHeadingRef" tabindex="-1">{{ t('init.step4') }}</h2>
           <p class="muted">{{ t('init.reviewHint') }}</p>
-          <table>
-            <tbody>
-              <tr><th>{{ t('init.language') }}</th><td class="mono">{{ language }}</td></tr>
-              <tr><th>{{ t('init.machineName') }}</th><td class="mono">{{ machineName }}</td></tr>
-              <tr><th>{{ t('init.antigravityDir') }}</th><td class="mono">{{ antigravityDir }}</td></tr>
-              <tr><th>{{ t('init.configDir') }}</th><td class="mono">{{ configDir }}</td></tr>
-              <tr><th>{{ t('init.repoPath') }}</th><td class="mono">{{ repoPath }}</td></tr>
-              <tr><th>{{ t('init.remoteUrl') }}</th><td class="mono">{{ remoteUrl || '—' }}</td></tr>
-              <tr><th>{{ t('init.branch') }}</th><td class="mono">{{ branch }}</td></tr>
-            </tbody>
-          </table>
+          <div
+            class="table-wrap"
+            tabindex="0"
+            role="region"
+            :aria-label="t('init.reviewTableCaption')"
+          >
+            <table>
+              <caption class="visually-hidden">{{ t('init.reviewTableCaption') }}</caption>
+              <tbody>
+                <tr><th scope="row">{{ t('init.language') }}</th><td class="mono">{{ language }}</td></tr>
+                <tr><th scope="row">{{ t('init.machineName') }}</th><td class="mono">{{ machineName }}</td></tr>
+                <tr><th scope="row">{{ t('init.antigravityDir') }}</th><td class="mono">{{ antigravityDir }}</td></tr>
+                <tr><th scope="row">{{ t('init.configDir') }}</th><td class="mono">{{ configDir }}</td></tr>
+                <tr><th scope="row">{{ t('init.repoPath') }}</th><td class="mono">{{ repoPath }}</td></tr>
+                <tr><th scope="row">{{ t('init.remoteUrl') }}</th><td class="mono">{{ remoteUrl || '—' }}</td></tr>
+                <tr><th scope="row">{{ t('init.branch') }}</th><td class="mono">{{ branch }}</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        <div class="row" style="padding-top: 8px; border-top: 1px solid var(--border)">
-          <button v-if="step > 1" class="btn" @click="step--">{{ t('status.back') }}</button>
+        <div class="row section-divider">
+          <button v-if="step > 1" type="button" class="btn" @click="step--">{{ t('status.back') }}</button>
           <div class="spacer" />
-          <button v-if="step < 4" class="btn btn-primary" @click="step++">
+          <button v-if="step < 4" type="button" class="btn btn-primary" @click="step++">
             {{ t('status.next') }}
           </button>
-          <button v-else class="btn btn-primary" :disabled="saving" @click="submit">
+          <button v-else type="button" class="btn btn-primary" :disabled="saving" @click="submit">
             {{ t('init.finish') }}
           </button>
         </div>
@@ -294,14 +434,18 @@ async function submit() {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 .step-pill {
   padding: 6px 12px;
   border-radius: 999px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   background: var(--bg-muted);
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-family: inherit;
+  font-size: 0.78rem;
   font-weight: 600;
   cursor: pointer;
 }

@@ -2,23 +2,23 @@
 import { computed } from 'vue';
 import type { Locale, RunningProcessInfo, ViewName } from '../lib/api/types';
 import { useI18n } from '../composables/useI18n';
+import { useTheme } from '../composables/useTheme';
 import StatusBadge from './StatusBadge.vue';
 
 const props = defineProps<{
   currentView: ViewName;
   version: string;
   running: RunningProcessInfo | null;
-  darkMode: boolean;
   configExists: boolean;
 }>();
 
 const emit = defineEmits<{
   navigate: [view: ViewName];
-  toggleTheme: [];
   changeLocale: [loc: Locale];
 }>();
 
 const { t, locale } = useI18n();
+const { resolvedTheme, toggleTheme } = useTheme();
 
 interface NavGroup {
   label: string;
@@ -58,72 +58,96 @@ const agyLabel = computed(() => {
   }
   return t('status.agyRunning', { pid: props.running.pid });
 });
+
+const themeActionLabel = computed(() =>
+  resolvedTheme.value === 'dark' ? t('status.switchToLight') : t('status.switchToDark')
+);
+
+const themeButtonText = computed(() =>
+  resolvedTheme.value === 'dark' ? t('status.themeLight') : t('status.themeDark')
+);
 </script>
 
 <template>
+  <a href="#main-content" class="skip-link visually-hidden">{{ t('nav.skipToContent') }}</a>
   <div class="shell">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark">A</div>
+        <div class="brand-mark" aria-hidden="true">A</div>
         <div>
           <div class="brand-title">{{ t('appName') }}</div>
           <div class="brand-sub">{{ t('appSubtitle') }}</div>
         </div>
       </div>
 
-      <nav v-if="configExists" class="nav">
+      <nav v-if="configExists" class="nav" :aria-label="t('nav.primaryLabel')">
         <div v-for="group in navGroups" :key="group.label" class="nav-group">
           <div class="nav-group-label">{{ group.label }}</div>
           <button
             v-for="item in group.items"
             :key="item.id"
+            type="button"
             class="nav-item"
             :class="{ active: currentView === item.id }"
+            :aria-current="currentView === item.id ? 'page' : undefined"
             @click="emit('navigate', item.id)"
           >
-            <span class="nav-icon">{{ item.icon }}</span>
+            <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>
             <span>{{ item.label }}</span>
           </button>
         </div>
       </nav>
-      <nav v-else class="nav">
+      <nav v-else class="nav" :aria-label="t('nav.primaryLabel')">
         <button
+          type="button"
           class="nav-item"
           :class="{ active: currentView !== 'help' }"
+          :aria-current="currentView !== 'help' ? 'page' : undefined"
           @click="emit('navigate', 'dashboard')"
         >
-          <span class="nav-icon">✦</span>
+          <span class="nav-icon" aria-hidden="true">✦</span>
           <span>{{ t('nav.setupWizard') }}</span>
         </button>
         <button
+          type="button"
           class="nav-item"
           :class="{ active: currentView === 'help' }"
+          :aria-current="currentView === 'help' ? 'page' : undefined"
           @click="emit('navigate', 'help')"
         >
-          <span class="nav-icon">?</span>
+          <span class="nav-icon" aria-hidden="true">?</span>
           <span>{{ t('nav.help') }}</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
         <div class="version mono">{{ version }}</div>
-        <div class="row" style="gap: 6px">
+        <div class="row gap-sm">
           <button
+            type="button"
             class="btn btn-sm"
             :class="{ 'btn-primary': locale === 'en' }"
+            :aria-pressed="locale === 'en'"
             @click="emit('changeLocale', 'en')"
           >
             EN
           </button>
           <button
+            type="button"
             class="btn btn-sm"
             :class="{ 'btn-primary': locale === 'es' }"
+            :aria-pressed="locale === 'es'"
             @click="emit('changeLocale', 'es')"
           >
             ES
           </button>
-          <button class="btn btn-sm" @click="emit('toggleTheme')">
-            {{ darkMode ? t('status.themeLight') : t('status.themeDark') }}
+          <button
+            type="button"
+            class="btn btn-sm"
+            :aria-label="themeActionLabel"
+            @click="toggleTheme"
+          >
+            {{ themeButtonText }}
           </button>
         </div>
       </div>
@@ -137,7 +161,7 @@ const agyLabel = computed(() => {
           :label="agyLabel"
         />
       </header>
-      <main class="content">
+      <main id="main-content" class="content" tabindex="-1">
         <slot />
       </main>
     </div>
@@ -169,16 +193,15 @@ const agyLabel = computed(() => {
   height: 34px;
   border-radius: 9px;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-contrast);
   font-weight: 800;
-  font-size: 18px;
+  font-size: 1.125rem;
   display: flex;
   align-items: center;
   justify-content: center;
 }
-[data-theme="dark"] .brand-mark { color: #0b1615; }
-.brand-title { font-weight: 750; font-size: 15px; line-height: 1.1; }
-.brand-sub { font-size: 11.5px; color: var(--text-muted); }
+.brand-title { font-weight: 750; font-size: 0.9375rem; line-height: 1.1; }
+.brand-sub { font-size: 0.72rem; color: var(--text-muted); }
 .nav {
   display: flex;
   flex-direction: column;
@@ -190,7 +213,7 @@ const agyLabel = computed(() => {
   gap: 3px;
 }
 .nav-group-label {
-  font-size: 10.5px;
+  font-size: 0.68rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -207,7 +230,8 @@ const agyLabel = computed(() => {
   background: transparent;
   color: var(--text);
   cursor: pointer;
-  font-size: 13.5px;
+  font-family: inherit;
+  font-size: 0.84rem;
   font-weight: 500;
   text-align: left;
   transition: background 0.12s;
@@ -218,7 +242,7 @@ const agyLabel = computed(() => {
   color: var(--accent);
   font-weight: 650;
 }
-.nav-icon { width: 18px; text-align: center; font-size: 15px; }
+.nav-icon { width: 18px; text-align: center; font-size: 0.9375rem; }
 .sidebar-footer {
   margin-top: auto;
   display: flex;
@@ -227,15 +251,15 @@ const agyLabel = computed(() => {
   padding: 10px 6px 2px;
   border-top: 1px solid var(--border);
 }
-.version { font-size: 11.5px; color: var(--text-muted); }
+.version { font-size: 0.72rem; color: var(--text-muted); }
 .main {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 .topbar {
-  height: 52px;
-  padding: 0 22px;
+  min-block-size: 3.25rem;
+  padding: 8px 22px;
   display: flex;
   align-items: center;
   border-bottom: 1px solid var(--border);

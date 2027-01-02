@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
 import { apiClient } from './lib/api/client';
 import type { Locale, ViewName } from './lib/api/types';
 import { useI18n } from './composables/useI18n';
 import { useEvents } from './composables/useEvents';
 import { useAntigravityStatus } from './composables/useAntigravityStatus';
+import { useTheme } from './composables/useTheme';
 import AppShell from './components/AppShell.vue';
 import ProgressModal from './components/ProgressModal.vue';
 import ToastContainer from './components/ToastContainer.vue';
@@ -29,9 +30,21 @@ const VALID_VIEWS: ViewName[] = [
   'help',
 ];
 
-const { setLocale } = useI18n();
+const VIEW_TITLE_KEYS: Record<ViewName, string> = {
+  dashboard: 'nav.dashboard',
+  projects: 'nav.projects',
+  export: 'nav.export',
+  ignore: 'nav.ignore',
+  backups: 'nav.backups',
+  doctor: 'nav.doctor',
+  settings: 'nav.settings',
+  help: 'nav.help',
+};
+
+const { t, locale, setLocale } = useI18n();
 const { ensureConnected, disconnect } = useEvents();
 const { running, start: startAgyPoll, stop: stopAgyPoll } = useAntigravityStatus();
+const { initTheme } = useTheme();
 
 const currentView = ref<ViewName>('dashboard');
 const version = ref('dev');
@@ -40,21 +53,21 @@ const goarch = ref('');
 const configPath = ref('');
 const configExists = ref(true);
 const ready = ref(false);
-const darkMode = ref(false);
+let cleanupTheme: (() => void) | null = null;
 
-function applyTheme(dark: boolean) {
-  darkMode.value = dark;
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  try {
-    window.localStorage.setItem('agysync-theme', dark ? 'dark' : 'light');
-  } catch {
-    // Ignore storage restriction.
-  }
-}
-
-function toggleTheme() {
-  applyTheme(!darkMode.value);
-}
+watch(
+  [currentView, locale, configExists],
+  ([view, , exists]) => {
+    const label =
+      view === 'help'
+        ? t('nav.help')
+        : !exists
+          ? t('nav.setupWizard')
+          : t(VIEW_TITLE_KEYS[view] ?? 'nav.dashboard');
+    document.title = `${label} | ${t('appName')}`;
+  },
+  { immediate: true }
+);
 
 function changeLocale(loc: Locale) {
   setLocale(loc);
@@ -94,18 +107,7 @@ async function handleInitialized() {
 }
 
 onMounted(async () => {
-  const saved = (() => {
-    try {
-      return window.localStorage.getItem('agysync-theme');
-    } catch {
-      return null;
-    }
-  })();
-  if (saved === 'dark' || saved === 'light') {
-    applyTheme(saved === 'dark');
-  } else {
-    applyTheme(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
-  }
+  cleanupTheme = initTheme();
 
   syncViewFromHash();
   window.addEventListener('hashchange', syncViewFromHash);
@@ -125,6 +127,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('hashchange', syncViewFromHash);
+  cleanupTheme?.();
+  cleanupTheme = null;
   disconnect();
   stopAgyPoll();
 });
@@ -135,10 +139,8 @@ onUnmounted(() => {
     :current-view="currentView"
     :version="version"
     :running="running"
-    :dark-mode="darkMode"
     :config-exists="configExists"
     @navigate="navigate"
-    @toggle-theme="toggleTheme"
     @change-locale="changeLocale"
   >
     <div v-if="!ready" class="empty-state">…</div>

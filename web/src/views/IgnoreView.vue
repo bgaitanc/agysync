@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, useId } from 'vue';
 import { apiClient } from '../lib/api/client';
 import {
   ApiError,
@@ -9,6 +9,7 @@ import {
 } from '../lib/api/types';
 import { useI18n } from '../composables/useI18n';
 import { useToast } from '../composables/useToast';
+import { handleTablistKeydown } from '../composables/useTablist';
 import StatusBadge from '../components/StatusBadge.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 
@@ -18,6 +19,17 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n();
 const toast = useToast();
+
+const editorId = useId();
+const rulesPanelId = useId();
+const simOSId = useId();
+const simMachineId = useId();
+const simTagsId = useId();
+const simFiltersId = useId();
+const tabPanelId = useId();
+
+const SCOPE_TABS = ['repo', 'local'] as const;
+type ScopeTab = (typeof SCOPE_TABS)[number];
 
 const SNIPPETS = [
   '[ignore]',
@@ -69,6 +81,7 @@ const checkReport = ref<CheckIgnoreReport | null>(null);
 
 const isDirty = computed(() => content.value !== savedContent.value);
 const showEditor = computed(() => fileExists.value || editingBlank.value);
+const activeScopeTab = computed<ScopeTab>(() => (activeLocal.value ? 'local' : 'repo'));
 
 const lineCount = computed(() => {
   if (!content.value) return 1;
@@ -81,6 +94,12 @@ const lineNumbers = computed(() => {
   for (let i = 0; i < n; i++) arr[i] = i + 1;
   return arr;
 });
+
+function onScopeTabKeydown(event: KeyboardEvent) {
+  handleTablistKeydown(event, SCOPE_TABS, activeScopeTab.value, (next) => {
+    requestTabSwitch(next === 'local');
+  });
+}
 
 function syncGutterScroll() {
   if (editorRef.value && gutterRef.value) {
@@ -323,18 +342,31 @@ onMounted(async () => {
     <!-- Editor Card -->
     <section class="card stack">
       <div class="tabs-row">
-        <div class="tabs">
+        <div
+          class="tabs"
+          role="tablist"
+          :aria-label="t('ignore.tabsLabel')"
+          @keydown="onScopeTabKeydown"
+        >
           <button
+            :id="`${tabPanelId}-repo`"
+            type="button"
             class="tab"
-            :class="{ active: !activeLocal }"
+            role="tab"
+            :aria-selected="!activeLocal"
+            :tabindex="!activeLocal ? 0 : -1"
             @click="requestTabSwitch(false)"
           >
             {{ t('ignore.tabRepo') }}
             <span v-if="!activeLocal && isDirty" class="dirty-dot" :title="t('ignore.unsaved')">•</span>
           </button>
           <button
+            :id="`${tabPanelId}-local`"
+            type="button"
             class="tab"
-            :class="{ active: activeLocal }"
+            role="tab"
+            :aria-selected="activeLocal"
+            :tabindex="activeLocal ? 0 : -1"
             @click="requestTabSwitch(true)"
           >
             {{ t('ignore.tabLocal') }}
@@ -349,119 +381,133 @@ onMounted(async () => {
         <StatusBadge v-if="isDirty" variant="warn" :label="t('ignore.unsaved')" />
       </div>
 
-      <p v-if="filePath" class="mono muted" style="font-size: 12px">{{ filePath }}</p>
+      <div
+        role="tabpanel"
+        :aria-labelledby="`${tabPanelId}-${activeScopeTab}`"
+        class="stack"
+      >
+        <p v-if="filePath" class="mono muted text-xs">{{ filePath }}</p>
 
-      <div v-if="loadingFile" class="empty-state">{{ t('status.loading') }}</div>
+        <div v-if="loadingFile" class="empty-state">{{ t('status.loading') }}</div>
 
-      <div v-else-if="!showEditor" class="empty-state stack-sm" style="align-items: center">
-        <h3>
-          {{
-            t('ignore.emptyTitle', {
-              scope: activeLocal ? t('ignore.scopeLocal') : t('ignore.scopeRepo'),
-            })
-          }}
-        </h3>
-        <p class="muted" style="max-width: 480px">{{ t('ignore.emptyBody') }}</p>
-        <div class="row" style="margin-top: 8px">
-          <button class="btn btn-primary" :disabled="saving" @click="createFromTemplate(false)">
-            {{ t('ignore.createTemplate') }}
-          </button>
-          <button class="btn" :disabled="saving" @click="startBlank">
-            {{ t('ignore.startBlank') }}
-          </button>
-        </div>
-      </div>
-
-      <template v-else>
-        <!-- Quick snippet bar -->
-        <div class="row" style="gap: 6px">
-          <span class="muted" style="font-size: 12px; font-weight: 600">{{ t('ignore.snippetsLabel') }}</span>
-          <button
-            v-for="sn in SNIPPETS"
-            :key="sn"
-            type="button"
-            class="btn btn-sm mono"
-            @click="insertSnippet(sn)"
-          >
-            {{ sn }}
-          </button>
-        </div>
-
-        <!-- Structured parse error banner -->
-        <div v-if="saveError" class="banner banner-error">
-          <div class="stack-sm" style="gap: 3px">
-            <strong v-if="errorLine !== null">
-              {{ t('ignore.errorAtLine', { line: errorLine, detail: errorDetail }) }}
-            </strong>
-            <span class="mono" style="font-size: 12px">{{ saveError }}</span>
+        <div v-else-if="!showEditor" class="empty-state stack-sm center-items">
+          <h3>
+            {{
+              t('ignore.emptyTitle', {
+                scope: activeLocal ? t('ignore.scopeLocal') : t('ignore.scopeRepo'),
+              })
+            }}
+          </h3>
+          <p class="muted max-w-lg">{{ t('ignore.emptyBody') }}</p>
+          <div class="row mt-md">
+            <button type="button" class="btn btn-primary" :disabled="saving" @click="createFromTemplate(false)">
+              {{ t('ignore.createTemplate') }}
+            </button>
+            <button type="button" class="btn" :disabled="saving" @click="startBlank">
+              {{ t('ignore.startBlank') }}
+            </button>
           </div>
-          <button
-            v-if="errorLine !== null"
-            class="btn btn-sm"
-            @click="jumpToErrorLine"
-          >
-            {{ t('ignore.jumpToLine', { line: errorLine }) }}
-          </button>
         </div>
 
-        <!-- Line-numbered editor -->
-        <div class="editor-shell">
-          <div ref="gutterRef" class="editor-gutter" aria-hidden="true">
-            <div
-              v-for="num in lineNumbers"
-              :key="num"
-              class="gutter-line"
-              :class="{ 'gutter-error': errorLine === num }"
+        <template v-else>
+          <!-- Quick snippet bar -->
+          <div class="row gap-sm">
+            <span class="muted text-xs fw-semibold">{{ t('ignore.snippetsLabel') }}</span>
+            <button
+              v-for="sn in SNIPPETS"
+              :key="sn"
+              type="button"
+              class="btn btn-sm mono"
+              @click="insertSnippet(sn)"
             >
-              {{ num }}
-            </div>
+              {{ sn }}
+            </button>
           </div>
-          <textarea
-            ref="editorRef"
-            v-model="content"
-            class="editor-textarea"
-            spellcheck="false"
-            autocomplete="off"
-            autocapitalize="off"
-            @scroll="syncGutterScroll"
-          />
-        </div>
 
-        <div class="row">
-          <span class="muted" style="font-size: 12px">
-            {{ t('ignore.lineCount', { n: lineCount }) }}
-          </span>
-          <div class="spacer" />
-          <button
-            class="btn"
-            :disabled="saving || !isDirty"
-            @click="discardChanges"
-          >
-            {{ t('ignore.discardBtn') }}
-          </button>
-          <button
-            class="btn"
-            :disabled="saving || !fileExists"
-            @click="resetConfirmOpen = true"
-          >
-            {{ t('ignore.resetTemplateBtn') }}
-          </button>
-          <button
-            class="btn"
-            :disabled="saving"
-            @click="saveFile"
-          >
-            {{ t('ignore.saveBtn') }}
-          </button>
-          <button
-            class="btn btn-primary"
-            :disabled="saving"
-            @click="saveAndSimulate"
-          >
-            {{ t('ignore.saveAndSimulateBtn') }}
-          </button>
-        </div>
-      </template>
+          <!-- Structured parse error banner -->
+          <div v-if="saveError" class="banner banner-error" role="alert">
+            <div class="stack-sm gap-2xs">
+              <strong v-if="errorLine !== null">
+                {{ t('ignore.errorAtLine', { line: errorLine, detail: errorDetail }) }}
+              </strong>
+              <span class="mono text-xs">{{ saveError }}</span>
+            </div>
+            <button
+              v-if="errorLine !== null"
+              type="button"
+              class="btn btn-sm"
+              @click="jumpToErrorLine"
+            >
+              {{ t('ignore.jumpToLine', { line: errorLine }) }}
+            </button>
+          </div>
+
+          <!-- Line-numbered editor -->
+          <label :for="editorId" class="visually-hidden">{{ t('ignore.editorLabel') }}</label>
+          <div class="editor-shell">
+            <div ref="gutterRef" class="editor-gutter" aria-hidden="true">
+              <div
+                v-for="num in lineNumbers"
+                :key="num"
+                class="gutter-line"
+                :class="{ 'gutter-error': errorLine === num }"
+              >
+                {{ num }}
+              </div>
+            </div>
+            <textarea
+              :id="editorId"
+              ref="editorRef"
+              v-model="content"
+              class="editor-textarea"
+              spellcheck="false"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              @scroll="syncGutterScroll"
+            />
+          </div>
+
+          <div class="row">
+            <span class="muted text-xs">
+              {{ t('ignore.lineCount', { n: lineCount }) }}
+            </span>
+            <div class="spacer" />
+            <button
+              type="button"
+              class="btn"
+              :disabled="saving || !isDirty"
+              @click="discardChanges"
+            >
+              {{ t('ignore.discardBtn') }}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              :disabled="saving || !fileExists"
+              @click="resetConfirmOpen = true"
+            >
+              {{ t('ignore.resetTemplateBtn') }}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              :disabled="saving"
+              @click="saveFile"
+            >
+              {{ t('ignore.saveBtn') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              :disabled="saving"
+              @click="saveAndSimulate"
+            >
+              {{ t('ignore.saveAndSimulateBtn') }}
+            </button>
+          </div>
+        </template>
+      </div>
     </section>
 
     <!-- Effective rules collapsible card -->
@@ -469,7 +515,7 @@ onMounted(async () => {
       <div class="row">
         <div>
           <h2>{{ t('ignore.effectiveTitle') }}</h2>
-          <p class="muted" style="font-size: 12.5px">
+          <p class="muted text-sm">
             {{
               t('ignore.effectiveSummary', {
                 os: showResult.env.os,
@@ -481,25 +527,38 @@ onMounted(async () => {
           </p>
         </div>
         <div class="spacer" />
-        <button class="btn btn-sm" @click="rulesExpanded = !rulesExpanded">
+        <button
+          type="button"
+          class="btn btn-sm"
+          :aria-expanded="rulesExpanded"
+          :aria-controls="rulesPanelId"
+          @click="rulesExpanded = !rulesExpanded"
+        >
           {{ rulesExpanded ? t('ignore.hideRules') : t('ignore.showRules') }}
         </button>
       </div>
 
-      <template v-if="rulesExpanded">
-        <div v-if="!showResult.rules.length" class="empty-state" style="padding: 16px">
+      <div v-if="rulesExpanded" :id="rulesPanelId">
+        <div v-if="!showResult.rules.length" class="empty-state empty-compact">
           {{ t('ignore.noRules') }}
         </div>
-        <div v-else class="table-wrap">
+        <div
+          v-else
+          class="table-wrap"
+          tabindex="0"
+          role="region"
+          :aria-label="t('ignore.rulesTableCaption')"
+        >
           <table>
+            <caption class="visually-hidden">{{ t('ignore.rulesTableCaption') }}</caption>
             <thead>
               <tr>
-                <th>{{ t('ignore.colSource') }}</th>
-                <th>{{ t('ignore.colLine') }}</th>
-                <th>{{ t('ignore.colSection') }}</th>
-                <th>{{ t('ignore.colSelector') }}</th>
-                <th>{{ t('ignore.colKind') }}</th>
-                <th>{{ t('ignore.colPattern') }}</th>
+                <th scope="col">{{ t('ignore.colSource') }}</th>
+                <th scope="col">{{ t('ignore.colLine') }}</th>
+                <th scope="col">{{ t('ignore.colSection') }}</th>
+                <th scope="col">{{ t('ignore.colSelector') }}</th>
+                <th scope="col">{{ t('ignore.colKind') }}</th>
+                <th scope="col">{{ t('ignore.colPattern') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -514,7 +573,7 @@ onMounted(async () => {
             </tbody>
           </table>
         </div>
-      </template>
+      </div>
     </section>
 
     <!-- Simulator Card -->
@@ -525,55 +584,81 @@ onMounted(async () => {
 
       <div v-if="isDirty" class="banner banner-warn">
         <span>{{ t('ignore.simUnsavedWarn') }}</span>
-        <button class="btn btn-sm btn-primary" :disabled="saving" @click="saveAndSimulate">
+        <button type="button" class="btn btn-sm btn-primary" :disabled="saving" @click="saveAndSimulate">
           {{ t('ignore.saveAndSimulateBtn') }}
         </button>
       </div>
 
-      <div class="sim-grid">
-        <div class="field">
-          <label>{{ t('ignore.simOS') }}</label>
-          <select v-model="simOS" class="select">
-            <option value="">{{ t('ignore.simOSCurrent') }}</option>
-            <option value="linux">linux</option>
-            <option value="windows">windows</option>
-            <option value="darwin">darwin</option>
-            <option value="freebsd">freebsd</option>
-          </select>
+      <form class="stack" @submit.prevent="runSimulator">
+        <div class="sim-grid">
+          <div class="field">
+            <label :for="simOSId">{{ t('ignore.simOS') }}</label>
+            <select :id="simOSId" v-model="simOS" class="select">
+              <option value="">{{ t('ignore.simOSCurrent') }}</option>
+              <option value="linux">linux</option>
+              <option value="windows">windows</option>
+              <option value="darwin">darwin</option>
+              <option value="freebsd">freebsd</option>
+            </select>
+          </div>
+          <div class="field">
+            <label :for="simMachineId">{{ t('ignore.simMachine') }}</label>
+            <input
+              :id="simMachineId"
+              v-model="simMachine"
+              class="input"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              :placeholder="showResult?.env.machine"
+            />
+          </div>
+          <div class="field">
+            <label :for="simTagsId">{{ t('ignore.simTags') }}</label>
+            <input
+              :id="simTagsId"
+              v-model="simTags"
+              class="input"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="work,laptop"
+            />
+          </div>
+          <div class="field">
+            <label :for="simFiltersId">{{ t('ignore.simFilters') }}</label>
+            <input
+              :id="simFiltersId"
+              v-model="simFilters"
+              class="input"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="project,skill"
+            />
+          </div>
         </div>
-        <div class="field">
-          <label>{{ t('ignore.simMachine') }}</label>
-          <input v-model="simMachine" class="input" :placeholder="showResult?.env.machine" />
-        </div>
-        <div class="field">
-          <label>{{ t('ignore.simTags') }}</label>
-          <input v-model="simTags" class="input" placeholder="work,laptop" />
-        </div>
-        <div class="field">
-          <label>{{ t('ignore.simFilters') }}</label>
-          <input v-model="simFilters" class="input" placeholder="project,skill" />
-        </div>
-      </div>
 
-      <div class="row">
-        <label class="toggle">
-          <input v-model="simIncludeAll" type="checkbox" />
-          <span>{{ t('ignore.simIncludeAll') }}</span>
-        </label>
-        <div class="spacer" />
-        <button class="btn" :disabled="simRunning" @click="resetSimulatorEnv">
-          {{ t('ignore.simResetEnv') }}
-        </button>
-        <button class="btn btn-primary" :disabled="simRunning" @click="runSimulator">
-          {{ simRunning ? t('status.loading') : t('ignore.simRun') }}
-        </button>
-      </div>
+        <div class="row">
+          <label class="toggle">
+            <input v-model="simIncludeAll" type="checkbox" />
+            <span>{{ t('ignore.simIncludeAll') }}</span>
+          </label>
+          <div class="spacer" />
+          <button type="button" class="btn" :disabled="simRunning" @click="resetSimulatorEnv">
+            {{ t('ignore.simResetEnv') }}
+          </button>
+          <button type="submit" class="btn btn-primary" :disabled="simRunning">
+            {{ simRunning ? t('status.loading') : t('ignore.simRun') }}
+          </button>
+        </div>
+      </form>
 
-      <div v-if="simError" class="banner banner-error">{{ simError }}</div>
+      <div v-if="simError" class="banner banner-error" role="alert">{{ simError }}</div>
 
       <div v-if="checkReport && checkReport.stale_ignored_in_repo > 0" class="banner banner-warn">
         <span>{{ t('ignore.staleWarn', { n: checkReport.stale_ignored_in_repo }) }}</span>
-        <button class="btn btn-sm" @click="emit('navigate', 'dashboard')">
+        <button type="button" class="btn btn-sm" @click="emit('navigate', 'dashboard')">
           {{ t('ignore.openDashboard') }}
         </button>
       </div>
@@ -582,15 +667,22 @@ onMounted(async () => {
         <div v-if="!checkReport.items.length" class="empty-state">
           {{ t('ignore.simEmpty') }}
         </div>
-        <div v-else class="table-wrap">
+        <div
+          v-else
+          class="table-wrap"
+          tabindex="0"
+          role="region"
+          :aria-label="t('ignore.simTableCaption')"
+        >
           <table>
+            <caption class="visually-hidden">{{ t('ignore.simTableCaption') }}</caption>
             <thead>
               <tr>
-                <th>{{ t('ignore.colKind') }}</th>
-                <th>{{ t('ignore.colItem') }}</th>
-                <th>{{ t('ignore.colPresence') }}</th>
-                <th>{{ t('ignore.colDecision') }}</th>
-                <th>{{ t('ignore.colRule') }}</th>
+                <th scope="col">{{ t('ignore.colKind') }}</th>
+                <th scope="col">{{ t('ignore.colItem') }}</th>
+                <th scope="col">{{ t('ignore.colPresence') }}</th>
+                <th scope="col">{{ t('ignore.colDecision') }}</th>
+                <th scope="col">{{ t('ignore.colRule') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -598,12 +690,12 @@ onMounted(async () => {
                 <td class="mono muted">{{ it.kind }}</td>
                 <td>
                   <div>{{ it.name || it.id }}</div>
-                  <div v-if="it.name && it.name !== it.id" class="mono muted" style="font-size: 11.5px">
+                  <div v-if="it.name && it.name !== it.id" class="mono muted text-xs">
                     {{ it.id.length > 16 ? it.id.slice(0, 12) + '…' : it.id }}
                   </div>
                 </td>
                 <td>
-                  <div class="row" style="gap: 4px">
+                  <div class="row gap-xs">
                     <StatusBadge v-if="it.in_local" variant="info" :label="t('ignore.presenceLocal')" />
                     <StatusBadge v-if="it.in_repo" variant="pretend" :label="t('ignore.presenceRepo')" />
                   </div>
@@ -611,12 +703,12 @@ onMounted(async () => {
                 <td>
                   <StatusBadge :variant="actionBadgeVariant(it.action)" :label="it.action" />
                 </td>
-                <td class="mono muted" style="font-size: 12px">
+                <td class="mono muted text-xs">
                   <template v-if="it.rule">
                     {{ baseFileName(it.rule.source) }}:{{ it.rule.line }} ({{ it.rule.raw }})
                   </template>
                   <template v-else>—</template>
-                  <div v-if="it.inherited_from" style="font-size: 11.5px">
+                  <div v-if="it.inherited_from" class="text-xs">
                     {{ t('ignore.inheritedFrom', { src: it.inherited_from }) }}
                   </div>
                 </td>
@@ -656,49 +748,31 @@ onMounted(async () => {
   border-bottom: 1px solid var(--border);
   padding-bottom: 10px;
 }
-.tabs {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.tab {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 6px 12px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.tab:hover { background: var(--bg-muted); color: var(--text); }
-.tab.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
 .dirty-dot {
   color: var(--yellow);
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1;
 }
 .editor-shell {
   display: grid;
   grid-template-columns: 48px 1fr;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--bg-elevated);
   height: 320px;
+}
+.editor-shell:has(.editor-textarea:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-color: var(--accent);
 }
 .editor-gutter {
   background: var(--bg-muted);
   border-right: 1px solid var(--border);
   padding: 10px 0;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 0.78rem;
   line-height: 20px;
   text-align: right;
   color: var(--text-muted);
@@ -724,7 +798,7 @@ onMounted(async () => {
   background: var(--bg-elevated);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 0.78rem;
   line-height: 20px;
   white-space: pre;
   overflow: auto;

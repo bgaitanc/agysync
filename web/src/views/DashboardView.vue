@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, useId } from 'vue';
 import { apiClient } from '../lib/api/client';
 import {
   ApiError,
@@ -13,8 +13,12 @@ import {
 import { useI18n } from '../composables/useI18n';
 import { useEvents } from '../composables/useEvents';
 import { useToast } from '../composables/useToast';
+import { handleTablistKeydown } from '../composables/useTablist';
 import StatusBadge from '../components/StatusBadge.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
+
+type DiffTab = 'only_local' | 'only_repo' | 'local_newer' | 'repo_newer';
+const DIFF_TABS: readonly DiffTab[] = ['only_local', 'only_repo', 'local_newer', 'repo_newer'];
 
 const props = defineProps<{
   running: RunningProcessInfo | null;
@@ -28,12 +32,16 @@ const { t } = useI18n();
 const { onJobDone, activeJob } = useEvents();
 const toast = useToast();
 
+const commitMsgId = useId();
+const searchInputId = useId();
+const panelId = useId();
+
 const status = ref<StatusReport | null>(null);
 const loading = ref(false);
 const errorMsg = ref('');
 const gitAuthHint = ref(false);
 const noIgnore = ref(false);
-const activeTab = ref<'only_local' | 'only_repo' | 'local_newer' | 'repo_newer'>('only_local');
+const activeTab = ref<DiffTab>('only_local');
 const searchQuery = ref('');
 
 // Direction-scoped selection sets
@@ -79,6 +87,15 @@ const filteredActiveList = computed<ConvBrief[]>(() => {
   );
 });
 
+const activeTabLabel = computed(() => {
+  switch (activeTab.value) {
+    case 'only_local': return t('dashboard.tabOnlyLocal');
+    case 'only_repo': return t('dashboard.tabOnlyRepo');
+    case 'local_newer': return t('dashboard.tabLocalNewer');
+    case 'repo_newer': return t('dashboard.tabRepoNewer');
+  }
+});
+
 const isPushTab = computed(
   () => activeTab.value === 'only_local' || activeTab.value === 'local_newer'
 );
@@ -95,6 +112,12 @@ const allVisibleSelected = computed(() => {
   if (!filteredActiveList.value.length) return false;
   return filteredActiveList.value.every((item) => currentSelection.value.has(item.id));
 });
+
+function onTabKeydown(event: KeyboardEvent) {
+  handleTablistKeydown(event, DIFF_TABS, activeTab.value, (next) => {
+    activeTab.value = next;
+  });
+}
 
 function toggleItemSelection(id: string) {
   const next = new Set(currentSelection.value);
@@ -286,7 +309,7 @@ onUnmounted(() => {
         <input v-model="noIgnore" type="checkbox" @change="refresh" />
         <span>{{ t('dashboard.noIgnoreToggle') }}</span>
       </label>
-      <button class="btn" :disabled="loading" @click="refresh">
+      <button type="button" class="btn" :disabled="loading" @click="refresh">
         {{ loading ? t('status.loading') : t('status.refresh') }}
       </button>
     </div>
@@ -299,13 +322,13 @@ onUnmounted(() => {
       <span>{{ t('dashboard.repoMissing') }}</span>
     </div>
 
-    <div v-if="gitAuthHint" class="banner banner-error">
-      <div class="stack-sm" style="gap: 4px">
+    <div v-if="gitAuthHint" class="banner banner-error" role="alert">
+      <div class="stack-sm gap-xs">
         <strong>{{ t('common.gitAuthHintTitle') }}</strong>
         <span>{{ t('common.gitAuthHintBody') }}</span>
       </div>
     </div>
-    <div v-else-if="errorMsg" class="banner banner-error">
+    <div v-else-if="errorMsg" class="banner banner-error" role="alert">
       <span>{{ errorMsg }}</span>
     </div>
 
@@ -321,24 +344,24 @@ onUnmounted(() => {
       </div>
       <div class="stat-card">
         <div class="stat-label">{{ t('dashboard.synced') }}</div>
-        <div class="stat-value" style="color: var(--green)">{{ status.synced_count }}</div>
+        <div class="stat-value stat-green">{{ status.synced_count }}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">{{ t('dashboard.pendingPush') }}</div>
-        <div class="stat-value" style="color: var(--cyan)">
+        <div class="stat-value stat-cyan">
           {{ (status.only_local?.length ?? 0) + (status.local_newer?.length ?? 0) }}
         </div>
       </div>
       <div class="stat-card">
         <div class="stat-label">{{ t('dashboard.pendingPull') }}</div>
-        <div class="stat-value" style="color: var(--indigo)">
+        <div class="stat-value stat-indigo">
           {{ (status.only_repo?.length ?? 0) + (status.repo_newer?.length ?? 0) }}
         </div>
       </div>
     </div>
 
     <div v-if="status?.customizations" class="banner banner-info">
-      <div class="stack-sm" style="gap: 4px">
+      <div class="stack-sm gap-xs">
         <strong>{{ t('dashboard.customizations') }}</strong>
         <span>
           {{
@@ -352,7 +375,10 @@ onUnmounted(() => {
             })
           }}
         </span>
-        <span v-if="status.filtered_convs || status.filtered_projects || status.filtered_skills || status.filtered_files" class="muted">
+        <span
+          v-if="status.filtered_convs || status.filtered_projects || status.filtered_skills || status.filtered_files"
+          class="muted"
+        >
           {{
             t('dashboard.filteredSummary', {
               c: status.filtered_convs,
@@ -367,26 +393,26 @@ onUnmounted(() => {
 
     <div v-if="staleTotal > 0" class="banner banner-warn">
       <span>{{ t('dashboard.staleIgnored', { n: staleTotal }) }}</span>
-      <button class="btn btn-sm" @click="emit('navigate', 'ignore')">
+      <button type="button" class="btn btn-sm" @click="emit('navigate', 'ignore')">
         {{ t('dashboard.openIgnoreRules') }}
       </button>
     </div>
 
     <div v-if="status?.unmapped_uris?.length" class="banner banner-warn">
-      <div class="stack-sm" style="gap: 4px">
+      <div class="stack-sm gap-xs">
         <strong>{{ t('dashboard.unmappedTitle') }} ({{ status.unmapped_uris.length }})</strong>
-        <ul style="margin: 2px 0 0 18px; padding: 0">
+        <ul class="list-compact">
           <li v-for="u in status.unmapped_uris" :key="u" class="mono">{{ u }}</li>
         </ul>
       </div>
-      <button class="btn btn-sm" @click="emit('navigate', 'settings')">
+      <button type="button" class="btn btn-sm" @click="emit('navigate', 'settings')">
         {{ t('dashboard.unmappedAction') }}
       </button>
     </div>
 
     <!-- Sync Actions Panel -->
     <section class="card stack">
-      <div class="card-header" style="margin-bottom: 0">
+      <div class="card-header mb-0">
         <h2>{{ t('dashboard.syncPanel') }}</h2>
       </div>
 
@@ -406,38 +432,58 @@ onUnmounted(() => {
         <label class="toggle"><input v-model="optNoBackup" type="checkbox" /><span>{{ t('dashboard.optNoBackup') }}</span></label>
       </div>
 
-      <p v-if="hasAnySelection" class="muted" style="font-size: 12px">
+      <p v-if="hasAnySelection" class="muted text-xs">
         {{ t('dashboard.pruneDisabledBySelection') }}
       </p>
 
-      <div v-if="hasAnySelection" class="row" style="gap: 8px">
+      <div v-if="hasAnySelection" class="row gap-md">
         <span v-if="selectedPushIds.size > 0" class="chip">
           {{ t('dashboard.selectedPush', { n: selectedPushIds.size }) }}
-          <button class="chip-clear" :title="t('dashboard.clearSelection')" @click="clearPushSelection">✕</button>
+          <button
+            type="button"
+            class="chip-clear"
+            :aria-label="`${t('dashboard.clearSelection')} (${t('dashboard.selectedPush', { n: selectedPushIds.size })})`"
+            @click="clearPushSelection"
+          >
+            <span aria-hidden="true">✕</span>
+          </button>
         </span>
         <span v-if="selectedPullIds.size > 0" class="chip">
           {{ t('dashboard.selectedPull', { n: selectedPullIds.size }) }}
-          <button class="chip-clear" :title="t('dashboard.clearSelection')" @click="clearPullSelection">✕</button>
+          <button
+            type="button"
+            class="chip-clear"
+            :aria-label="`${t('dashboard.clearSelection')} (${t('dashboard.selectedPull', { n: selectedPullIds.size })})`"
+            @click="clearPullSelection"
+          >
+            <span aria-hidden="true">✕</span>
+          </button>
         </span>
       </div>
 
-      <div class="field" style="max-width: 440px">
-        <label>{{ t('dashboard.commitMsg') }}</label>
-        <input v-model="commitMsg" class="input" :placeholder="t('dashboard.commitPlaceholder')" />
+      <div class="field max-w-xl">
+        <label :for="commitMsgId">{{ t('dashboard.commitMsg') }}</label>
+        <input
+          :id="commitMsgId"
+          v-model="commitMsg"
+          class="input"
+          :placeholder="t('dashboard.commitPlaceholder')"
+        />
       </div>
 
       <div class="row">
-        <button class="btn" :disabled="Boolean(activeJob)" @click="simulate('push')">
+        <button type="button" class="btn" :disabled="Boolean(activeJob)" @click="simulate('push')">
           {{ t('dashboard.simulate') }} Push{{ selectedPushIds.size ? ` (${selectedPushIds.size})` : '' }}
         </button>
-        <button class="btn" :disabled="Boolean(activeJob)" @click="simulate('pull')">
+        <button type="button" class="btn" :disabled="Boolean(activeJob)" @click="simulate('pull')">
           {{ t('dashboard.simulate') }} Pull{{ selectedPullIds.size ? ` (${selectedPullIds.size})` : '' }}
         </button>
         <div class="spacer" />
-        <button class="btn btn-primary" :disabled="Boolean(activeJob)" @click="requestRun('push')">
+        <button type="button" class="btn btn-primary" :disabled="Boolean(activeJob)" @click="requestRun('push')">
           {{ t('dashboard.runPush') }}{{ selectedPushIds.size ? ` (${selectedPushIds.size})` : '' }}
         </button>
         <button
+          type="button"
           class="btn btn-primary"
           :disabled="Boolean(activeJob) || Boolean(running)"
           :title="running ? t('common.closeAgyFirst') : undefined"
@@ -449,7 +495,7 @@ onUnmounted(() => {
 
       <!-- Push Preview / Report -->
       <div v-if="pushPreview" class="preview-box">
-        <div class="row" style="margin-bottom: 8px">
+        <div class="row mb-sm">
           <StatusBadge variant="pretend" :label="t('dashboard.previewTitle')" />
           <span>
             {{
@@ -468,7 +514,7 @@ onUnmounted(() => {
 
       <!-- Pull Preview / Report -->
       <div v-if="pullPreview" class="preview-box">
-        <div class="row" style="margin-bottom: 8px">
+        <div class="row mb-sm">
           <StatusBadge variant="ok" label="PULL" />
           <span>
             {{
@@ -481,17 +527,24 @@ onUnmounted(() => {
             }}
           </span>
         </div>
-        <p v-if="pullPreview.backup_path" class="muted mono" style="margin-bottom: 8px">
+        <p v-if="pullPreview.backup_path" class="muted mono mb-sm">
           {{ t('dashboard.pullBackupNote', { path: pullPreview.backup_path }) }}
         </p>
-        <div v-if="pullPreview.actions?.length" class="table-wrap">
+        <div
+          v-if="pullPreview.actions?.length"
+          class="table-wrap"
+          tabindex="0"
+          role="region"
+          :aria-label="t('dashboard.pullTableCaption')"
+        >
           <table>
+            <caption class="visually-hidden">{{ t('dashboard.pullTableCaption') }}</caption>
             <thead>
               <tr>
-                <th>{{ t('dashboard.colAction') }}</th>
-                <th>{{ t('dashboard.colID') }}</th>
-                <th>{{ t('dashboard.colTitle') }}</th>
-                <th>{{ t('dashboard.colReason') }}</th>
+                <th scope="col">{{ t('dashboard.colAction') }}</th>
+                <th scope="col">{{ t('dashboard.colID') }}</th>
+                <th scope="col">{{ t('dashboard.colTitle') }}</th>
+                <th scope="col">{{ t('dashboard.colReason') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -512,87 +565,131 @@ onUnmounted(() => {
 
     <!-- Conversation diff lists -->
     <section v-if="status" class="card">
-      <div class="tabs">
+      <div
+        class="tabs tabs-bar"
+        role="tablist"
+        :aria-label="t('dashboard.tabsLabel')"
+        @keydown="onTabKeydown"
+      >
         <button
+          :id="`${panelId}-tab-only_local`"
+          type="button"
           class="tab"
-          :class="{ active: activeTab === 'only_local' }"
+          role="tab"
+          :aria-selected="activeTab === 'only_local'"
+          :tabindex="activeTab === 'only_local' ? 0 : -1"
           @click="activeTab = 'only_local'"
         >
           {{ t('dashboard.tabOnlyLocal') }} ({{ status.only_local?.length ?? 0 }})
         </button>
         <button
+          :id="`${panelId}-tab-only_repo`"
+          type="button"
           class="tab"
-          :class="{ active: activeTab === 'only_repo' }"
+          role="tab"
+          :aria-selected="activeTab === 'only_repo'"
+          :tabindex="activeTab === 'only_repo' ? 0 : -1"
           @click="activeTab = 'only_repo'"
         >
           {{ t('dashboard.tabOnlyRepo') }} ({{ status.only_repo?.length ?? 0 }})
         </button>
         <button
+          :id="`${panelId}-tab-local_newer`"
+          type="button"
           class="tab"
-          :class="{ active: activeTab === 'local_newer' }"
+          role="tab"
+          :aria-selected="activeTab === 'local_newer'"
+          :tabindex="activeTab === 'local_newer' ? 0 : -1"
           @click="activeTab = 'local_newer'"
         >
           {{ t('dashboard.tabLocalNewer') }} ({{ status.local_newer?.length ?? 0 }})
         </button>
         <button
+          :id="`${panelId}-tab-repo_newer`"
+          type="button"
           class="tab"
-          :class="{ active: activeTab === 'repo_newer' }"
+          role="tab"
+          :aria-selected="activeTab === 'repo_newer'"
+          :tabindex="activeTab === 'repo_newer' ? 0 : -1"
           @click="activeTab = 'repo_newer'"
         >
           {{ t('dashboard.tabRepoNewer') }} ({{ status.repo_newer?.length ?? 0 }})
         </button>
       </div>
 
-      <div class="row" style="margin-bottom: 12px">
-        <input
-          v-model="searchQuery"
-          class="input"
-          style="max-width: 340px"
-          :placeholder="t('dashboard.searchPlaceholder')"
-        />
-        <div class="spacer" />
-        <button
-          v-if="filteredActiveList.length"
-          class="btn btn-sm"
-          @click="toggleAllVisible"
-        >
-          {{ allVisibleSelected ? t('dashboard.clearSelection') : t('dashboard.selectAllVisible') }}
-        </button>
-      </div>
+      <div
+        role="tabpanel"
+        :aria-labelledby="`${panelId}-tab-${activeTab}`"
+      >
+        <search class="row mb-md">
+          <label :for="searchInputId" class="visually-hidden">
+            {{ t('dashboard.searchLabel') }}
+          </label>
+          <input
+            :id="searchInputId"
+            v-model="searchQuery"
+            type="search"
+            class="input max-w-md"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            :placeholder="t('dashboard.searchPlaceholder')"
+          />
+          <div class="spacer" />
+          <button
+            v-if="filteredActiveList.length"
+            type="button"
+            class="btn btn-sm"
+            @click="toggleAllVisible"
+          >
+            {{ allVisibleSelected ? t('dashboard.clearSelection') : t('dashboard.selectAllVisible') }}
+          </button>
+        </search>
 
-      <div v-if="!filteredActiveList.length" class="empty-state">{{ t('dashboard.emptyList') }}</div>
-      <div v-else class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th class="col-check">
-                <input
-                  type="checkbox"
-                  :checked="allVisibleSelected"
-                  :aria-label="t('dashboard.selectAllVisible')"
-                  @change="toggleAllVisible"
-                />
-              </th>
-              <th>{{ t('dashboard.colID') }}</th>
-              <th>{{ t('dashboard.colTitle') }}</th>
-              <th>{{ t('dashboard.colSteps') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in filteredActiveList" :key="item.id">
-              <td class="col-check">
-                <input
-                  type="checkbox"
-                  :checked="currentSelection.has(item.id)"
-                  @change="toggleItemSelection(item.id)"
-                />
-              </td>
-              <td class="mono">{{ item.id.slice(0, 8) }}</td>
-              <td>{{ item.title || t('status.untitled') }}</td>
-              <td class="muted">{{ t('status.steps', { n: item.step_count }) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div v-if="!filteredActiveList.length" class="empty-state">{{ t('dashboard.emptyList') }}</div>
+        <div
+          v-else
+          class="table-wrap"
+          tabindex="0"
+          role="region"
+          :aria-label="t('dashboard.tableCaption', { category: activeTabLabel })"
+        >
+          <table>
+            <caption class="visually-hidden">
+              {{ t('dashboard.tableCaption', { category: activeTabLabel }) }}
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col" class="col-check">
+                  <input
+                    type="checkbox"
+                    :checked="allVisibleSelected"
+                    :aria-label="t('dashboard.selectAllVisible')"
+                    @change="toggleAllVisible"
+                  />
+                </th>
+                <th scope="col">{{ t('dashboard.colID') }}</th>
+                <th scope="col">{{ t('dashboard.colTitle') }}</th>
+                <th scope="col">{{ t('dashboard.colSteps') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in filteredActiveList" :key="item.id">
+                <td class="col-check">
+                  <input
+                    type="checkbox"
+                    :checked="currentSelection.has(item.id)"
+                    :aria-label="t('dashboard.selectConversation', { name: item.title || item.id.slice(0, 8) })"
+                    @change="toggleItemSelection(item.id)"
+                  />
+                </td>
+                <td class="mono">{{ item.id.slice(0, 8) }}</td>
+                <td>{{ item.title || t('status.untitled') }}</td>
+                <td class="muted">{{ t('status.steps', { n: item.step_count }) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -618,28 +715,5 @@ onUnmounted(() => {
   background: var(--bg-muted);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-}
-.tabs {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 8px;
-}
-.tab {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 6px 12px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-.tab:hover { background: var(--bg-muted); color: var(--text); }
-.tab.active {
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 </style>

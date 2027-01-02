@@ -4,6 +4,9 @@ import type { RunningProcessInfo } from '../lib/api/types';
 
 const running = ref<RunningProcessInfo | null>(null);
 let timer: number | null = null;
+let activeIntervalMs = 4000;
+let runningPoll = false;
+let visibilityAttached = false;
 
 export function useAntigravityStatus() {
   async function refresh() {
@@ -15,18 +18,49 @@ export function useAntigravityStatus() {
     }
   }
 
-  function start(intervalMs = 4000) {
+  function startTimer() {
     if (timer !== null) return;
-    void refresh();
     timer = window.setInterval(() => {
       void refresh();
-    }, intervalMs);
+    }, activeIntervalMs);
   }
 
-  function stop() {
+  function stopTimer() {
     if (timer !== null) {
       window.clearInterval(timer);
       timer = null;
+    }
+  }
+
+  function onVisibilityChange() {
+    if (!runningPoll) return;
+    if (document.visibilityState === 'hidden') {
+      stopTimer();
+    } else {
+      void refresh();
+      startTimer();
+    }
+  }
+
+  function start(intervalMs = 4000) {
+    activeIntervalMs = intervalMs;
+    runningPoll = true;
+    if (!visibilityAttached) {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      visibilityAttached = true;
+    }
+    if (document.visibilityState !== 'hidden') {
+      void refresh();
+      startTimer();
+    }
+  }
+
+  function stop() {
+    runningPoll = false;
+    stopTimer();
+    if (visibilityAttached) {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      visibilityAttached = false;
     }
   }
 

@@ -52,15 +52,15 @@ onUnmounted(() => {
         <p class="muted">{{ t('doctor.subtitle') }}</p>
       </div>
       <div class="spacer" />
-      <button v-if="runningDoctor" class="btn btn-danger" :disabled="canceling" @click="cancelActiveJob">
+      <button v-if="runningDoctor" type="button" class="btn btn-danger" :disabled="canceling" @click="cancelActiveJob">
         {{ t('progress.cancelBtn') }}
       </button>
-      <button class="btn btn-primary" :disabled="Boolean(activeJob)" @click="run">
+      <button type="button" class="btn btn-primary" :disabled="Boolean(activeJob)" @click="run">
         {{ runningDoctor ? t('doctor.running') : t('doctor.runBtn') }}
       </button>
     </div>
 
-    <div v-if="errorMsg" class="banner banner-error">{{ errorMsg }}</div>
+    <div v-if="errorMsg" class="banner banner-error" role="alert">{{ errorMsg }}</div>
 
     <div v-if="runningDoctor && progress" class="banner banner-info">
       <span>
@@ -91,6 +91,7 @@ onUnmounted(() => {
       </span>
       <button
         v-if="finalReport.has_errors || finalReport.has_warnings"
+        type="button"
         class="btn btn-sm"
         @click="emit('navigate', 'settings')"
       >
@@ -124,7 +125,7 @@ onUnmounted(() => {
   gap: 10px;
   padding: 8px 6px;
   border-bottom: 1px solid var(--border);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .check-row:last-child { border-bottom: none; }
 .check-id { color: var(--text-muted); }

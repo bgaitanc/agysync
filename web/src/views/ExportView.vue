@@ -1,22 +1,29 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, useId } from 'vue';
 import { apiClient } from '../lib/api/client';
 import type { ConvBrief, ExportMarkdownResult } from '../lib/api/types';
 import { useI18n } from '../composables/useI18n';
 import { useEvents } from '../composables/useEvents';
 import { useToast } from '../composables/useToast';
+import { formatLocalDateTime } from '../lib/formatDate';
 import FolderPickerModal from '../components/FolderPickerModal.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 
 const STORAGE_KEY = 'agysync-last-export-dir';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const { activeJob, onJobDone } = useEvents();
 const toast = useToast();
+
+const outDirId = useId();
+const outDirHintId = useId();
+const searchInputId = useId();
+const projectFilterId = useId();
 
 const conversations = ref<ConvBrief[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
+const copyStatus = ref('');
 
 const outDir = ref('');
 const includeThinking = ref(false);
@@ -57,6 +64,10 @@ const allVisibleSelected = computed(() => {
 });
 
 const canExport = computed(() => outDir.value.trim().length > 0 && !activeJob.value);
+
+function fmtDate(raw: string) {
+  return formatLocalDateTime(raw, locale.value);
+}
 
 function saveLastDir(dir: string) {
   try {
@@ -139,32 +150,34 @@ async function startExport() {
   }
 }
 
-async function copyText(text: string) {
+function legacyCopy(text: string): boolean {
+  const previousFocus = document.activeElement as HTMLElement | null;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.readOnly = true;
+  ta.className = 'visually-hidden';
+  document.body.appendChild(ta);
+  ta.select();
   try {
-    await navigator.clipboard.writeText(text);
-    toast.push('ok', t('export.copied'));
-  } catch {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      toast.push('ok', t('export.copied'));
-    } catch {
-      toast.push('warn', t('export.copyFailed'));
-    }
+    return document.execCommand('copy');
+  } finally {
+    ta.remove();
+    previousFocus?.focus({ preventScroll: true });
   }
 }
 
-function formatDate(raw: string): string {
-  if (!raw) return '—';
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return raw;
-  return d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+async function copyText(text: string) {
+  copyStatus.value = '';
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch {
+    ok = legacyCopy(text);
+  }
+  const msg = ok ? t('export.copied') : t('export.copyFailed');
+  copyStatus.value = msg;
+  toast.push(ok ? 'ok' : 'warn', msg);
 }
 
 let offJob: (() => void) | null = null;
@@ -204,31 +217,36 @@ onUnmounted(() => {
         <p class="muted">{{ t('export.subtitle') }}</p>
       </div>
       <div class="spacer" />
-      <button class="btn" :disabled="loading" @click="refresh">
+      <button type="button" class="btn" :disabled="loading" @click="refresh">
         {{ loading ? t('status.loading') : t('status.refresh') }}
       </button>
     </div>
 
-    <div v-if="errorMsg" class="banner banner-error">{{ errorMsg }}</div>
+    <div v-if="errorMsg" class="banner banner-error" role="alert">{{ errorMsg }}</div>
 
     <!-- Settings Card -->
     <section class="card stack">
       <div class="field">
-        <label>{{ t('export.outDirLabel') }}</label>
+        <label :for="outDirId">{{ t('export.outDirLabel') }}</label>
+        <span :id="outDirHintId" class="muted text-xs">{{ t('export.rememberHint') }}</span>
         <div class="field-row">
           <input
+            :id="outDirId"
             v-model="outDir"
             class="input mono"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            :aria-describedby="outDirHintId"
             :placeholder="t('export.outDirPlaceholder')"
           />
-          <button class="btn" @click="pickerOpen = true">
+          <button type="button" class="btn" @click="pickerOpen = true">
             {{ t('status.browse') }}
           </button>
         </div>
-        <span class="muted" style="font-size: 12px">{{ t('export.rememberHint') }}</span>
       </div>
 
-      <div class="row" style="gap: 18px">
+      <div class="row gap-lg">
         <label class="toggle">
           <input v-model="includeThinking" type="checkbox" />
           <span>{{ t('export.includeThinking') }}</span>
@@ -238,7 +256,7 @@ onUnmounted(() => {
           <span>{{ t('export.noIgnore') }}</span>
         </label>
         <div class="spacer" />
-        <button class="btn btn-primary" :disabled="!canExport" @click="startExport">
+        <button type="button" class="btn btn-primary" :disabled="!canExport" @click="startExport">
           {{
             selectedIds.size > 0
               ? t('export.exportSelected', { n: selectedIds.size })
@@ -255,9 +273,11 @@ onUnmounted(() => {
         <span>
           {{ t('export.resultSummary', { n: lastResult.count, dir: lastResult.out_dir }) }}
         </span>
+        <span class="visually-hidden" role="status">{{ copyStatus }}</span>
         <div class="spacer" />
         <button
           v-if="lastResult.files.length > 1"
+          type="button"
           class="btn btn-sm"
           @click="copyText(lastResult.files.join('\n'))"
         >
@@ -268,7 +288,12 @@ onUnmounted(() => {
       <ul v-if="lastResult.files.length" class="file-list">
         <li v-for="file in lastResult.files" :key="file" class="file-row">
           <span class="mono file-path">{{ file }}</span>
-          <button class="btn btn-sm" @click="copyText(file)">
+          <button
+            type="button"
+            class="btn btn-sm"
+            :aria-label="t('export.copyPathAria', { path: file })"
+            @click="copyText(file)"
+          >
             {{ t('export.copyPath') }}
           </button>
         </li>
@@ -281,29 +306,46 @@ onUnmounted(() => {
         <h2>{{ t('export.listTitle') }}</h2>
         <span v-if="selectedIds.size > 0" class="chip">
           {{ t('export.selectedCount', { n: selectedIds.size }) }}
-          <button class="chip-clear" :title="t('export.clearSelection')" @click="clearSelection">✕</button>
+          <button
+            type="button"
+            class="chip-clear"
+            :aria-label="t('export.clearSelection')"
+            @click="clearSelection"
+          >
+            <span aria-hidden="true">✕</span>
+          </button>
         </span>
       </div>
 
-      <div class="row">
+      <search class="row">
+        <label :for="searchInputId" class="visually-hidden">
+          {{ t('export.searchLabel') }}
+        </label>
         <input
+          :id="searchInputId"
           v-model="searchQuery"
-          class="input"
-          style="max-width: 320px"
+          type="search"
+          class="input max-w-md"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
           :placeholder="t('export.searchPlaceholder')"
         />
-        <select v-model="projectFilter" class="select" style="max-width: 240px">
+        <label :for="projectFilterId" class="visually-hidden">
+          {{ t('export.projectFilterLabel') }}
+        </label>
+        <select :id="projectFilterId" v-model="projectFilter" class="select max-w-sm">
           <option value="">{{ t('export.allProjects') }}</option>
           <option v-for="p in projectOptions" :key="p" :value="p">{{ p }}</option>
         </select>
         <div class="spacer" />
-        <button class="btn btn-sm" :disabled="!filteredConversations.length" @click="selectVisible">
+        <button type="button" class="btn btn-sm" :disabled="!filteredConversations.length" @click="selectVisible">
           {{ t('export.selectVisible') }}
         </button>
-        <button class="btn btn-sm" :disabled="selectedIds.size === 0" @click="clearSelection">
+        <button type="button" class="btn btn-sm" :disabled="selectedIds.size === 0" @click="clearSelection">
           {{ t('export.clearSelection') }}
         </button>
-      </div>
+      </search>
 
       <div v-if="loading && !conversations.length" class="empty-state">
         {{ t('status.loading') }}
@@ -311,11 +353,18 @@ onUnmounted(() => {
       <div v-else-if="!filteredConversations.length" class="empty-state">
         {{ t('export.empty') }}
       </div>
-      <div v-else class="table-wrap">
+      <div
+        v-else
+        class="table-wrap"
+        tabindex="0"
+        role="region"
+        :aria-label="t('export.tableCaption')"
+      >
         <table>
+          <caption class="visually-hidden">{{ t('export.tableCaption') }}</caption>
           <thead>
             <tr>
-              <th class="col-check">
+              <th scope="col" class="col-check">
                 <input
                   type="checkbox"
                   :checked="allVisibleSelected"
@@ -323,11 +372,11 @@ onUnmounted(() => {
                   @change="toggleAllVisible"
                 />
               </th>
-              <th>{{ t('export.colTitle') }}</th>
-              <th>{{ t('export.colProject') }}</th>
-              <th>{{ t('export.colSteps') }}</th>
-              <th>{{ t('export.colUpdated') }}</th>
-              <th>{{ t('export.colID') }}</th>
+              <th scope="col">{{ t('export.colTitle') }}</th>
+              <th scope="col">{{ t('export.colProject') }}</th>
+              <th scope="col">{{ t('export.colSteps') }}</th>
+              <th scope="col">{{ t('export.colUpdated') }}</th>
+              <th scope="col">{{ t('export.colID') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -336,13 +385,21 @@ onUnmounted(() => {
                 <input
                   type="checkbox"
                   :checked="selectedIds.has(conv.id)"
+                  :aria-label="t('export.selectConversation', { name: conv.title || conv.id.slice(0, 8) })"
                   @change="toggleRow(conv.id)"
                 />
               </td>
               <td>{{ conv.title || t('status.untitled') }}</td>
               <td class="mono muted">{{ conv.project_name || t('export.noProject') }}</td>
               <td class="muted">{{ conv.step_count }}</td>
-              <td class="mono muted" style="white-space: nowrap">{{ formatDate(conv.last_modified_time) }}</td>
+              <td class="muted nowrap">
+                <time
+                  :datetime="fmtDate(conv.last_modified_time).dateTime || undefined"
+                  :title="fmtDate(conv.last_modified_time).utcIso || undefined"
+                >
+                  {{ fmtDate(conv.last_modified_time).display }}
+                </time>
+              </td>
               <td class="mono muted">{{ conv.id.slice(0, 8) }}</td>
             </tr>
           </tbody>
@@ -382,6 +439,6 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 </style>
