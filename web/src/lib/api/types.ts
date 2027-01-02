@@ -1,5 +1,13 @@
 export type Locale = 'en' | 'es';
-export type ViewName = 'dashboard' | 'settings' | 'doctor' | 'backups' | 'projects';
+export type ViewName =
+  | 'dashboard'
+  | 'projects'
+  | 'export'
+  | 'ignore'
+  | 'backups'
+  | 'doctor'
+  | 'settings'
+  | 'help';
 
 export interface RunningProcessInfo {
   file: string;
@@ -187,6 +195,8 @@ export interface StatusReport {
 }
 
 export interface PushOptions {
+  only_uuid?: string;
+  only_uuids?: string[];
   pretend?: boolean;
   no_git_push?: boolean;
   include_thinking?: boolean;
@@ -224,6 +234,8 @@ export interface PushReport {
 }
 
 export interface PullOptions {
+  only_uuid?: string;
+  only_uuids?: string[];
   pretend?: boolean;
   no_backup?: boolean;
   force_overwrite?: boolean;
@@ -336,15 +348,141 @@ export interface BrowseResult {
   show_hidden: boolean;
 }
 
+export interface IgnoreEnv {
+  os: string;
+  machine: string;
+  tags?: string[];
+}
+
+export interface IgnoreRule {
+  source: string;
+  is_local: boolean;
+  line: number;
+  section: 'ignore' | 'only' | 'exclude' | string;
+  expr_raw?: string;
+  negated?: boolean;
+  kind: 'project' | 'conv' | 'title' | 'path' | 'skill' | 'file' | string;
+  pattern: string;
+  raw: string;
+}
+
+export interface IgnoreFileContent {
+  path: string;
+  local: boolean;
+  exists: boolean;
+  content: string;
+}
+
+export interface IgnoreValidationResult {
+  path: string;
+  local: boolean;
+  rule_count: number;
+}
+
+export interface IgnoreShowResult {
+  env: IgnoreEnv;
+  repo_path?: string;
+  local_path?: string;
+  repo_exists: boolean;
+  local_exists: boolean;
+  rules: IgnoreRule[];
+}
+
+export interface IgnoreCheckRequest {
+  os?: string;
+  machine?: string;
+  tags?: string[];
+  use_custom?: boolean;
+  include_all?: boolean;
+  filters?: string[];
+}
+
+export interface CheckIgnoreItem {
+  kind: 'project' | 'conv' | 'skill' | 'file' | string;
+  id: string;
+  name: string;
+  action: 'include' | 'out_of_scope' | 'ignore' | string;
+  rule?: IgnoreRule;
+  inherited_from?: string;
+  in_local: boolean;
+  in_repo: boolean;
+}
+
+export interface CheckIgnoreReport {
+  env: IgnoreEnv;
+  repo_ignore_path: string;
+  repo_ignore_exists: boolean;
+  local_ignore_path: string;
+  local_ignore_exists: boolean;
+  rule_count: number;
+  items: CheckIgnoreItem[];
+  stale_ignored_in_repo: number;
+}
+
+export interface ExportMarkdownOptions {
+  out_dir: string;
+  only_uuid?: string;
+  only_uuids?: string[];
+  include_thinking?: boolean;
+  no_ignore?: boolean;
+}
+
+export interface ExportMarkdownResult {
+  out_dir: string;
+  files: string[];
+  count: number;
+}
+
+export interface ManSpan {
+  text: string;
+  style: 'plain' | 'bold' | 'italic' | string;
+}
+
+export interface ManBlock {
+  type: 'subheading' | 'paragraph' | 'definition' | 'code' | string;
+  heading?: string;
+  term?: ManSpan[];
+  spans?: ManSpan[];
+  lines?: string[];
+}
+
+export interface ManSection {
+  id: string;
+  heading: string;
+  blocks: ManBlock[];
+}
+
+export interface ManDocument {
+  locale: Locale | string;
+  title: string;
+  section: string;
+  date?: string;
+  source?: string;
+  manual?: string;
+  sections: ManSection[];
+}
+
 export class ApiError extends Error {
   status: number;
   code: string;
   hintCode: string;
+  source?: string;
+  line?: number;
+  detail?: string;
 
-  constructor(status: number, code: string, message: string, hintCode = '') {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    hintCode = '',
+    extra?: { source?: string; line?: number; detail?: string }
+  ) {
     super(message);
     this.status = status;
     this.code = code;
     this.hintCode = hintCode;
+    this.source = extra?.source;
+    this.line = extra?.line;
+    this.detail = extra?.detail;
   }
 }

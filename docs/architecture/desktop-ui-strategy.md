@@ -2,7 +2,7 @@
 
 > Documento vivo en español para planificar, actualizar y ejecutar la evolución de `agysync` desde una herramienta exclusivamente CLI hacia una experiencia gráfica con paridad completa, sin sacrificar la filosofía del proyecto: núcleo Go puro (`CGO_ENABLED=0`), multiplataforma (Linux, Windows, macOS) y mantenimiento sostenible.
 
-**Estado actual:** Fase 1 completada (`agysync ui` con Vue 3 embebido en `127.0.0.1`); listo para Fase 2 (editor `.agysyncignore`, exportador Markdown selectivo y envoltorio opcional Wails).
+**Estado actual:** Fase 2A completada (`agysync ui` con paridad 100% del CLI en Vue 3 embebido sobre `127.0.0.1`, manteniendo `CGO_ENABLED=0`); listo para Fase 2B (envoltorio nativo opcional Wails en `desktop/`).
 
 ---
 
@@ -165,19 +165,19 @@ flowchart TD
 > *Objetivo:* cubrir el 100% de las capacidades del CLI en la Web UI embebida sin añadir CGo ni dependencias nativas.
 
 - **2A.1 — Endpoints REST faltantes (`internal/webui`):**
-  - [ ] Exponer `.agysyncignore`: `GET /api/v1/ignore` (`IgnoreRead`), `POST /api/v1/ignore/init` (`IgnoreInit`), `PUT /api/v1/ignore` (`IgnoreSaveAndValidate` con error estructurado `file:line`), `GET /api/v1/ignore/show` (`IgnoreShow`) y `POST /api/v1/ignore/check` (`IgnoreCheck`).
-  - [ ] Exponer conversaciones y exportador Markdown: `GET /api/v1/conversations` (`ListConversations`) y `POST /api/v1/export-md` (`ExportMarkdown` como job SSE con `only_uuids`).
-  - [ ] Exponer ayuda embebida: `GET /api/v1/help/man` (secciones de `docs/man` por idioma).
-  - [ ] Extender `AgysyncClient` (`web/src/lib/api/client.ts`) y añadir pruebas HTTP en `internal/webui/server_test.go`.
+  - [x] Exponer `.agysyncignore`: `GET /api/v1/ignore` (`IgnoreRead`), `POST /api/v1/ignore/init` (`IgnoreInit`), `PUT /api/v1/ignore` (`IgnoreSaveAndValidate` con error estructurado `file:line`), `GET /api/v1/ignore/show` (`IgnoreShow`) y `POST /api/v1/ignore/check` (`IgnoreCheck`).
+  - [x] Exponer conversaciones y exportador Markdown: `GET /api/v1/conversations` (`ListConversations`) y `POST /api/v1/export-md` (`ExportMarkdown` como job SSE con `only_uuids`).
+  - [x] Exponer ayuda embebida: `GET /api/v1/help/man` (secciones de `docs/man` por idioma).
+  - [x] Extender `AgysyncClient` (`web/src/lib/api/client.ts`) y añadir pruebas HTTP en `internal/webui/server_test.go`.
 - **2A.2 — Vista `.agysyncignore` (`IgnoreView.vue`):**
-  - [ ] Pestañas **Repo** vs **Local**, creación desde plantilla y editor con validación atómica `file:line` resaltando la línea con error.
-  - [ ] Simulador interactivo (`IgnoreCheck`) por OS (`linux`/`windows`/`darwin`/`freebsd`), máquina y tags, mostrando reglas heredadas y avisos de snapshots obsoletos (`stale_ignored_in_repo`).
+  - [x] Pestañas **Repo** vs **Local**, creación desde plantilla y editor con validación atómica `file:line` resaltando la línea con error.
+  - [x] Simulador interactivo (`IgnoreCheck`) por OS (`linux`/`windows`/`darwin`/`freebsd`), máquina y tags, mostrando reglas heredadas y avisos de snapshots obsoletos (`stale_ignored_in_repo`).
 - **2A.3 — Vista Exportador Markdown (`ExportView.vue`):**
-  - [ ] Tabla buscable/filtrable por proyecto con checkboxes multi-selección (`only_uuids`), toggles `include_thinking` / `no_ignore` y `FolderPickerModal` para carpeta de salida.
+  - [x] Tabla buscable/filtrable por proyecto con checkboxes multi-selección (`only_uuids`), toggles `include_thinking` / `no_ignore` y `FolderPickerModal` para carpeta de salida.
 - **2A.4 — Pulido UX y paridad final:**
-  - [ ] Buscador/filtro en tablas del Dashboard y selección puntual (`only_uuids`) para `push`/`pull`.
-  - [ ] Vista de Ayuda / Acerca de integrada.
-  - [ ] Actualizar documentación bilingüe (`README.md`, `README.es.md`, man pages EN/ES si aplica) y validar con `npm run check && npm run build`, `go test -race ./...` y `make build-all`.
+  - [x] Buscador/filtro en tablas del Dashboard y selección puntual (`only_uuids`) para `push`/`pull`.
+  - [x] Vista de Ayuda / Acerca de integrada.
+  - [x] Actualizar documentación bilingüe (`README.md`, `README.es.md`, man pages EN/ES si aplica) y validar con `npm run check && npm run build`, `go test -race ./...` y `make build-all`.
 
 ### Fase 2B — Cliente de escritorio nativo con Wails (`desktop/` aislado)
 > *Objetivo:* entregar una app de escritorio nativa con ventana propia y diálogos del SO reutilizando el 100% del frontend Vue 3 de Fase 1/2A, manteniendo `cmd/agysync` 100% `CGO_ENABLED=0`.

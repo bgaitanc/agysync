@@ -13,9 +13,11 @@ import (
 	"strings"
 	"time"
 
+	manpages "github.com/bgaitanc/agysync/docs/man"
 	"github.com/bgaitanc/agysync/internal/app"
 	"github.com/bgaitanc/agysync/internal/doctor"
 	"github.com/bgaitanc/agysync/internal/i18n"
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/syncer"
 )
 
@@ -37,6 +39,17 @@ func writeJSONError(w http.ResponseWriter, status int, code, msg, hint string) {
 }
 
 func writeAppError(w http.ResponseWriter, err error) {
+	var pe *ignore.ParseError
+	if errors.As(err, &pe) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"code":   "ignore_parse_error",
+			"error":  pe.Error(),
+			"source": pe.Source,
+			"line":   pe.Line,
+			"detail": pe.Message,
+		})
+		return
+	}
 	status, code, hint := classifyError(err)
 	writeJSONError(w, status, code, err.Error(), hint)
 }
@@ -68,6 +81,14 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/projects/merge", s.handleProjectsMerge)
 	mux.HandleFunc("GET /api/v1/backups", s.handleBackupsList)
 	mux.HandleFunc("POST /api/v1/backups/restore", s.handleBackupsRestore)
+	mux.HandleFunc("GET /api/v1/ignore", s.handleIgnoreRead)
+	mux.HandleFunc("POST /api/v1/ignore/init", s.handleIgnoreInit)
+	mux.HandleFunc("PUT /api/v1/ignore", s.handleIgnoreSave)
+	mux.HandleFunc("GET /api/v1/ignore/show", s.handleIgnoreShow)
+	mux.HandleFunc("POST /api/v1/ignore/check", s.handleIgnoreCheck)
+	mux.HandleFunc("GET /api/v1/conversations", s.handleConversationsList)
+	mux.HandleFunc("POST /api/v1/export-md", s.handleExportMarkdown)
+	mux.HandleFunc("GET /api/v1/help/man", s.handleHelpMan)
 	mux.HandleFunc("POST /api/v1/doctor", s.handleDoctor)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.handleJobCancel)
 	mux.HandleFunc("GET /api/v1/fs/browse", s.handleFSBrowse)
@@ -267,10 +288,26 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func hasUUIDFilter(onlyUUID string, onlyUUIDs []string) bool {
+	if strings.TrimSpace(onlyUUID) != "" {
+		return true
+	}
+	for _, u := range onlyUUIDs {
+		if strings.TrimSpace(u) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	var opts syncer.PushOptions
 	if err := decodeJSONBody(r, &opts); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error(), "")
+		return
+	}
+	if (opts.Prune || opts.PruneIgnored) && hasUUIDFilter(opts.OnlyUUID, opts.OnlyUUIDs) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_options", "cannot combine prune/prune_ignored with only_uuids", "")
 		return
 	}
 	if opts.Pretend {
@@ -300,6 +337,10 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 	var opts syncer.PullOptions
 	if err := decodeJSONBody(r, &opts); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error(), "")
+		return
+	}
+	if (opts.Prune || opts.PruneIgnored) && hasUUIDFilter(opts.OnlyUUID, opts.OnlyUUIDs) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_options", "cannot combine prune/prune_ignored with only_uuids", "")
 		return
 	}
 	if opts.Pretend {
@@ -419,6 +460,193 @@ func (s *Server) handleBackupsRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": info})
+}
+
+func (s *Server) handleIgnoreRead(w http.ResponseWriter, r *http.Request) {
+	local, _ := strconv.ParseBool(r.URL.Query().Get("local"))
+	res, err := s.svc.IgnoreRead(local)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleIgnoreInit(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Local  bool   `json:"local"`
+		Force  bool   `json:"force"`
+		Locale string `json:"locale"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error(), "")
+		return
+	}
+	loc := strings.TrimSpace(body.Locale)
+	if loc == "" {
+		s.mu.Lock()
+		loc = s.locale
+		s.mu.Unlock()
+	}
+	if _, err := s.svc.IgnoreInit(body.Local, body.Force, loc); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			writeJSONError(w, http.StatusConflict, "ignore_exists", ".agysyncignore already exists", "")
+			return
+		}
+		writeAppError(w, err)
+		return
+	}
+	content, err := s.svc.IgnoreRead(body.Local)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, content)
+}
+
+func (s *Server) handleIgnoreSave(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Local   bool   `json:"local"`
+		Content string `json:"content"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error(), "")
+		return
+	}
+	res, err := s.svc.IgnoreSaveAndValidate(body.Local, body.Content)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleIgnoreShow(w http.ResponseWriter, r *http.Request) {
+	local, _ := strconv.ParseBool(r.URL.Query().Get("local"))
+	res, err := s.svc.IgnoreShow(local)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	if res.Rules == nil {
+		res.Rules = []ignore.Rule{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleIgnoreCheck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		OS         string   `json:"os"`
+		Machine    string   `json:"machine"`
+		Tags       []string `json:"tags"`
+		UseCustom  bool     `json:"use_custom"`
+		IncludeAll bool     `json:"include_all"`
+		Filters    []string `json:"filters"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error(), "")
+		return
+	}
+	opts := syncer.CheckIgnoreOptions{
+		IncludeAll: body.IncludeAll,
+		Filters:    body.Filters,
+	}
+	if body.UseCustom || strings.TrimSpace(body.OS) != "" || strings.TrimSpace(body.Machine) != "" || len(body.Tags) > 0 {
+		cfg, _, err := s.svc.LoadConfig()
+		if err != nil {
+			writeAppError(w, err)
+			return
+		}
+		effOS := runtime.GOOS
+		if strings.TrimSpace(body.OS) != "" {
+			normOS, ok := ignore.NormalizeOS(body.OS)
+			if !ok {
+				writeJSONError(w, http.StatusBadRequest, "invalid_env", fmt.Sprintf("unknown OS %q", body.OS), "")
+				return
+			}
+			effOS = normOS
+		}
+		effMachine := cfg.MachineName
+		if strings.TrimSpace(body.Machine) != "" {
+			effMachine = strings.TrimSpace(body.Machine)
+		}
+		effTags := cfg.Tags
+		if body.UseCustom || body.Tags != nil {
+			effTags = body.Tags
+		}
+		env := ignore.NewEnv(effOS, effMachine, effTags)
+		opts.EnvOverride = &env
+	}
+	rep, err := s.svc.IgnoreCheck(r.Context(), opts, app.Hooks{})
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	if rep.Items == nil {
+		rep.Items = []syncer.CheckIgnoreItem{}
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleConversationsList(w http.ResponseWriter, r *http.Request) {
+	items, err := s.svc.ListConversations(r.Context(), app.Hooks{})
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	if items == nil {
+		items = []syncer.ConvBrief{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"conversations": items,
+	})
+}
+
+func (s *Server) handleExportMarkdown(w http.ResponseWriter, r *http.Request) {
+	var opts syncer.ExportMarkdownOptions
+	if err := decodeJSONBody(r, &opts); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error(), "")
+		return
+	}
+	if strings.TrimSpace(opts.OutDir) == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_out_dir", "out_dir is required", "")
+		return
+	}
+	info, err := s.jobs.StartJob(s.baseCtx, "export_markdown", func(ctx context.Context, emit func(string, any)) (any, error) {
+		files, err := s.svc.ExportMarkdown(ctx, opts, s.makeHooks(emit))
+		if err != nil {
+			return nil, err
+		}
+		if files == nil {
+			files = []string{}
+		}
+		return map[string]any{
+			"out_dir": opts.OutDir,
+			"files":   files,
+			"count":   len(files),
+		}, nil
+	})
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": info})
+}
+
+func (s *Server) handleHelpMan(w http.ResponseWriter, r *http.Request) {
+	loc := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("locale")))
+	if loc == "" {
+		s.mu.Lock()
+		loc = s.locale
+		s.mu.Unlock()
+	}
+	if strings.HasPrefix(loc, "es") {
+		loc = "es"
+	} else {
+		loc = "en"
+	}
+	doc := parseManDocument(loc, manpages.ForLocale(loc))
+	writeJSON(w, http.StatusOK, doc)
 }
 
 func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {

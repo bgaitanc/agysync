@@ -328,7 +328,7 @@ agysync pull
   Checks `git` availability, `config.yaml` syntax, Antigravity daemon status, SQLite integrity (`PRAGMA integrity_check`) for `conversation_summaries.db` and every `conversations/*.db`, `roots` coverage, and GitHub remote connectivity.
 
 - **`agysync ui [options]`**
-  Starts the embedded local web UI (Vue 3) strictly on `127.0.0.1` using a random session token (`HttpOnly; SameSite=Strict` cookie), strict `Host`/`Origin`/CSRF checks, and live Server-Sent Events (SSE) progress with cancellation. Covers Dashboard/sync (`status`, `push`, `pull` with `pretend` preview), setup wizard/settings (`init`, `config`), diagnostics (`doctor`), backups (`restore-backup`), and project merging (`merge-projects`).
+  Starts the embedded local web UI (Vue 3) strictly on `127.0.0.1` using a random session token (`HttpOnly; SameSite=Strict` cookie), strict `Host`/`Origin`/CSRF checks, and live Server-Sent Events (SSE) progress with cancellation. Covers full CLI parity: Dashboard/sync (`status`, `push`, `pull` with `pretend` preview, search, and direction-scoped multi-selection), setup wizard/settings (`init`, `config`), `.agysyncignore` editor with atomic `file:line` validation and simulator (`ignore`), multi-select Markdown exporter (`export-md`), diagnostics (`doctor`), backups (`restore-backup`), project merging (`merge-projects`), and integrated Help/manual viewer (`man`).
   - `--port <port>`: Local TCP port on `127.0.0.1` (`0` = random ephemeral port, default).
   - `-n, --no-open`: Print the authenticated URL without opening the default browser automatically.
 

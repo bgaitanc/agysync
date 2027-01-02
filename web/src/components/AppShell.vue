@@ -20,12 +20,35 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n();
 
-const navItems = computed<Array<{ id: ViewName; label: string; icon: string }>>(() => [
-  { id: 'dashboard', label: t('nav.dashboard'), icon: '⇄' },
-  { id: 'projects', label: t('nav.projects'), icon: '▤' },
-  { id: 'backups', label: t('nav.backups'), icon: '⟲' },
-  { id: 'doctor', label: t('nav.doctor'), icon: '✓' },
-  { id: 'settings', label: t('nav.settings'), icon: '⚙' },
+interface NavGroup {
+  label: string;
+  items: Array<{ id: ViewName; label: string; icon: string }>;
+}
+
+const navGroups = computed<NavGroup[]>(() => [
+  {
+    label: t('nav.groupSync'),
+    items: [
+      { id: 'dashboard', label: t('nav.dashboard'), icon: '⇄' },
+      { id: 'projects', label: t('nav.projects'), icon: '▤' },
+      { id: 'export', label: t('nav.export'), icon: '⤓' },
+    ],
+  },
+  {
+    label: t('nav.groupConfig'),
+    items: [
+      { id: 'ignore', label: t('nav.ignore'), icon: '⊘' },
+      { id: 'settings', label: t('nav.settings'), icon: '⚙' },
+    ],
+  },
+  {
+    label: t('nav.groupSystem'),
+    items: [
+      { id: 'backups', label: t('nav.backups'), icon: '⟲' },
+      { id: 'doctor', label: t('nav.doctor'), icon: '✓' },
+      { id: 'help', label: t('nav.help'), icon: '?' },
+    ],
+  },
 ]);
 
 const agyLabel = computed(() => {
@@ -49,15 +72,36 @@ const agyLabel = computed(() => {
       </div>
 
       <nav v-if="configExists" class="nav">
+        <div v-for="group in navGroups" :key="group.label" class="nav-group">
+          <div class="nav-group-label">{{ group.label }}</div>
+          <button
+            v-for="item in group.items"
+            :key="item.id"
+            class="nav-item"
+            :class="{ active: currentView === item.id }"
+            @click="emit('navigate', item.id)"
+          >
+            <span class="nav-icon">{{ item.icon }}</span>
+            <span>{{ item.label }}</span>
+          </button>
+        </div>
+      </nav>
+      <nav v-else class="nav">
         <button
-          v-for="item in navItems"
-          :key="item.id"
           class="nav-item"
-          :class="{ active: currentView === item.id }"
-          @click="emit('navigate', item.id)"
+          :class="{ active: currentView !== 'help' }"
+          @click="emit('navigate', 'dashboard')"
         >
-          <span class="nav-icon">{{ item.icon }}</span>
-          <span>{{ item.label }}</span>
+          <span class="nav-icon">✦</span>
+          <span>{{ t('nav.setupWizard') }}</span>
+        </button>
+        <button
+          class="nav-item"
+          :class="{ active: currentView === 'help' }"
+          @click="emit('navigate', 'help')"
+        >
+          <span class="nav-icon">?</span>
+          <span>{{ t('nav.help') }}</span>
         </button>
       </nav>
 
@@ -138,7 +182,20 @@ const agyLabel = computed(() => {
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 14px;
+}
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.nav-group-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 0 12px 2px;
 }
 .nav-item {
   display: flex;
@@ -193,6 +250,8 @@ const agyLabel = computed(() => {
 @media (max-width: 780px) {
   .shell { grid-template-columns: 1fr; }
   .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
-  .nav { flex-direction: row; flex-wrap: wrap; }
+  .nav { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .nav-group { flex-direction: row; flex-wrap: wrap; }
+  .nav-group-label { width: 100%; padding-left: 6px; }
 }
 </style>

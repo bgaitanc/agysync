@@ -10,10 +10,24 @@ import ProgressModal from './components/ProgressModal.vue';
 import ToastContainer from './components/ToastContainer.vue';
 import InitWizard from './views/InitWizard.vue';
 import DashboardView from './views/DashboardView.vue';
-import SettingsView from './views/SettingsView.vue';
-import DoctorView from './views/DoctorView.vue';
-import BackupsView from './views/BackupsView.vue';
 import ProjectsView from './views/ProjectsView.vue';
+import ExportView from './views/ExportView.vue';
+import IgnoreView from './views/IgnoreView.vue';
+import BackupsView from './views/BackupsView.vue';
+import DoctorView from './views/DoctorView.vue';
+import SettingsView from './views/SettingsView.vue';
+import HelpView from './views/HelpView.vue';
+
+const VALID_VIEWS: ViewName[] = [
+  'dashboard',
+  'projects',
+  'export',
+  'ignore',
+  'backups',
+  'doctor',
+  'settings',
+  'help',
+];
 
 const { setLocale } = useI18n();
 const { ensureConnected, disconnect } = useEvents();
@@ -21,6 +35,9 @@ const { running, start: startAgyPoll, stop: stopAgyPoll } = useAntigravityStatus
 
 const currentView = ref<ViewName>('dashboard');
 const version = ref('dev');
+const goos = ref('');
+const goarch = ref('');
+const configPath = ref('');
 const configExists = ref(true);
 const ready = ref(false);
 const darkMode = ref(false);
@@ -48,9 +65,31 @@ function navigate(view: ViewName) {
   window.location.hash = view;
 }
 
-function handleInitialized() {
-  configExists.value = true;
+function syncViewFromHash() {
+  const hash = window.location.hash.replace('#', '') as ViewName;
+  if (VALID_VIEWS.includes(hash)) {
+    currentView.value = hash;
+  }
+}
+
+async function refreshMeta() {
+  const meta = await apiClient.getMeta();
+  version.value = meta.version;
+  goos.value = meta.goos;
+  goarch.value = meta.goarch;
+  configPath.value = meta.config_path;
+  configExists.value = meta.config_exists;
+  return meta;
+}
+
+async function handleInitialized() {
+  try {
+    await refreshMeta();
+  } catch {
+    configExists.value = true;
+  }
   currentView.value = 'dashboard';
+  window.location.hash = 'dashboard';
   startAgyPoll();
 }
 
@@ -68,15 +107,11 @@ onMounted(async () => {
     applyTheme(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
   }
 
-  const hash = window.location.hash.replace('#', '') as ViewName;
-  if (['dashboard', 'settings', 'doctor', 'backups', 'projects'].includes(hash)) {
-    currentView.value = hash;
-  }
+  syncViewFromHash();
+  window.addEventListener('hashchange', syncViewFromHash);
 
   try {
-    const meta = await apiClient.getMeta();
-    version.value = meta.version;
-    configExists.value = meta.config_exists;
+    const meta = await refreshMeta();
     setLocale(meta.locale === 'es' ? 'es' : 'en');
   } finally {
     ready.value = true;
@@ -89,6 +124,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('hashchange', syncViewFromHash);
   disconnect();
   stopAgyPoll();
 });
@@ -106,6 +142,14 @@ onUnmounted(() => {
     @change-locale="changeLocale"
   >
     <div v-if="!ready" class="empty-state">…</div>
+    <HelpView
+      v-else-if="currentView === 'help'"
+      :version="version"
+      :goos="goos"
+      :goarch="goarch"
+      :config-path="configPath"
+      :config-exists="configExists"
+    />
     <InitWizard v-else-if="!configExists" @initialized="handleInitialized" />
     <DashboardView
       v-else-if="currentView === 'dashboard'"
@@ -116,6 +160,11 @@ onUnmounted(() => {
       v-else-if="currentView === 'projects'"
       :running="running"
     />
+    <ExportView v-else-if="currentView === 'export'" />
+    <IgnoreView
+      v-else-if="currentView === 'ignore'"
+      @navigate="navigate"
+    />
     <BackupsView
       v-else-if="currentView === 'backups'"
       :running="running"
@@ -124,9 +173,7 @@ onUnmounted(() => {
       v-else-if="currentView === 'doctor'"
       @navigate="navigate"
     />
-    <SettingsView
-      v-else-if="currentView === 'settings'"
-    />
+    <SettingsView v-else-if="currentView === 'settings'" />
   </AppShell>
 
   <ProgressModal />

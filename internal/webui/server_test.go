@@ -18,6 +18,7 @@ import (
 	"github.com/bgaitanc/agysync/internal/app"
 	"github.com/bgaitanc/agysync/internal/i18n"
 	"github.com/bgaitanc/agysync/internal/safety"
+	"github.com/bgaitanc/agysync/internal/store"
 )
 
 func newTestWebServer(t *testing.T, running *safety.RunningProcessInfo) (*Server, *httptest.Server, string) {
@@ -353,4 +354,301 @@ func TestDoctorSSEStreamAndJobCancel(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("expected job status canceled, got %+v", srv.jobs.Active())
+}
+
+func TestIgnoreEndpointsCRUDValidationAndSimulator(t *testing.T) {
+	srv, ts, _ := newTestWebServer(t, nil)
+	cookie := authCookie(t, srv, ts)
+	csrf := map[string]string{csrfHeaderName: csrfHeaderValue}
+
+	// Missing CSRF on mutating ignore endpoints -> 403
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPost, "/api/v1/ignore/init", map[string]any{"local": false}},
+		{http.MethodPut, "/api/v1/ignore", map[string]any{"local": false, "content": ""}},
+		{http.MethodPost, "/api/v1/ignore/check", map[string]any{}},
+	} {
+		resp := doAPI(t, ts, tc.method, tc.path, cookie, nil, tc.body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s %s without CSRF status = %d, want 403", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+
+	// Initially missing
+	resp := doAPI(t, ts, http.MethodGet, "/api/v1/ignore?local=false", cookie, nil, nil)
+	var ig app.IgnoreFileContent
+	if err := json.NewDecoder(resp.Body).Decode(&ig); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || ig.Exists {
+		t.Fatalf("initial ignore read = status %d exists %v, want 200 false", resp.StatusCode, ig.Exists)
+	}
+
+	// Init from template
+	resp = doAPI(t, ts, http.MethodPost, "/api/v1/ignore/init", cookie, csrf, map[string]any{"local": false, "locale": "en"})
+	if err := json.NewDecoder(resp.Body).Decode(&ig); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !ig.Exists || strings.TrimSpace(ig.Content) == "" {
+		t.Fatalf("ignore init failed: status=%d exists=%v len=%d", resp.StatusCode, ig.Exists, len(ig.Content))
+	}
+
+	// Second init without force -> 409 ignore_exists
+	resp = doAPI(t, ts, http.MethodPost, "/api/v1/ignore/init", cookie, csrf, map[string]any{"local": false})
+	var errPayload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&errPayload); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || errPayload["code"] != "ignore_exists" {
+		t.Fatalf("duplicate init = status %d %+v, want 409 ignore_exists", resp.StatusCode, errPayload)
+	}
+
+	// Force re-init -> 200
+	resp = doAPI(t, ts, http.MethodPost, "/api/v1/ignore/init", cookie, csrf, map[string]any{"local": false, "force": true})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("force init status = %d, want 200", resp.StatusCode)
+	}
+
+	// Save valid rules
+	validContent := "[ignore]\nskill:foo\n[only:linux]\nproject:bar\n"
+	resp = doAPI(t, ts, http.MethodPut, "/api/v1/ignore", cookie, csrf, map[string]any{"local": false, "content": validContent})
+	var saveRes app.IgnoreValidationResult
+	if err := json.NewDecoder(resp.Body).Decode(&saveRes); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || saveRes.RuleCount != 2 {
+		t.Fatalf("PUT valid ignore = status %d %+v, want 200 rule_count=2", resp.StatusCode, saveRes)
+	}
+
+	// Save invalid syntax on line 2 -> 400 ignore_parse_error preserving previous file atomically
+	resp = doAPI(t, ts, http.MethodPut, "/api/v1/ignore", cookie, csrf, map[string]any{"local": false, "content": "[ignore]\n[badsection:xyz]\n"})
+	var pe map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&pe); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || pe["code"] != "ignore_parse_error" || pe["line"] != float64(2) || pe["source"] == "" {
+		t.Fatalf("PUT invalid ignore = status %d %+v, want 400 ignore_parse_error line=2", resp.StatusCode, pe)
+	}
+	resp = doAPI(t, ts, http.MethodGet, "/api/v1/ignore?local=false", cookie, nil, nil)
+	if err := json.NewDecoder(resp.Body).Decode(&ig); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if ig.Content != validContent {
+		t.Fatalf("previous valid file was overwritten: got %q, want %q", ig.Content, validContent)
+	}
+
+	// Show effective rules
+	resp = doAPI(t, ts, http.MethodGet, "/api/v1/ignore/show?local=false", cookie, nil, nil)
+	var showRes app.IgnoreShowResult
+	if err := json.NewDecoder(resp.Body).Decode(&showRes); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !showRes.RepoExists || len(showRes.Rules) != 2 {
+		t.Fatalf("GET ignore/show = status %d %+v, want 2 rules", resp.StatusCode, showRes)
+	}
+
+	// Check simulator with custom valid OS
+	resp = doAPI(t, ts, http.MethodPost, "/api/v1/ignore/check", cookie, csrf, map[string]any{
+		"use_custom":  true,
+		"os":          "windows",
+		"include_all": true,
+	})
+	var chk map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&chk); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	envMap, _ := chk["env"].(map[string]any)
+	if resp.StatusCode != http.StatusOK || envMap["os"] != "windows" {
+		t.Fatalf("POST ignore/check = status %d %+v, want 200 env.os=windows", resp.StatusCode, chk)
+	}
+
+	// Check simulator with invalid OS -> 400 invalid_env
+	resp = doAPI(t, ts, http.MethodPost, "/api/v1/ignore/check", cookie, csrf, map[string]any{
+		"use_custom": true,
+		"os":         "invalid-os",
+	})
+	var invEnv map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&invEnv); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || invEnv["code"] != "invalid_env" {
+		t.Fatalf("POST invalid OS = status %d %+v, want 400 invalid_env", resp.StatusCode, invEnv)
+	}
+}
+
+func TestConversationsExportMDAndPushPullOptionValidation(t *testing.T) {
+	srv, ts, tmp := newTestWebServer(t, nil)
+	cookie := authCookie(t, srv, ts)
+	csrf := map[string]string{csrfHeaderName: csrfHeaderValue}
+
+	// Seed a synthetic conversation_summaries.db
+	sumDB := filepath.Join(tmp, "gemini", "antigravity", "conversation_summaries.db")
+	if err := store.EnsureSummariesSchema(sumDB); err != nil {
+		t.Fatal(err)
+	}
+	convID := "11111111-2222-3333-4444-555555555555"
+	if err := store.MergeSummaries(sumDB, []store.MergeItem{
+		{
+			Summary: &store.SummaryRecord{
+				ConversationID:    convID,
+				Title:             "Test Web Export",
+				StepCount:         3,
+				LastModifiedTime:  "2026-06-01T12:00:00Z",
+				LastUserInputTime: "2026-06-01T12:00:00Z",
+				WorkspaceURIs:     []string{},
+				AppDataDir:        "antigravity",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// GET /api/v1/conversations
+	resp := doAPI(t, ts, http.MethodGet, "/api/v1/conversations", cookie, nil, nil)
+	var convBody struct {
+		Conversations []map[string]any `json:"conversations"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&convBody); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(convBody.Conversations) != 1 || convBody.Conversations[0]["id"] != convID {
+		t.Fatalf("GET conversations = status %d %+v", resp.StatusCode, convBody)
+	}
+
+	// POST /api/v1/export-md with empty out_dir -> 400 invalid_out_dir
+	resp = doAPI(t, ts, http.MethodPost, "/api/v1/export-md", cookie, csrf, map[string]any{"out_dir": "  "})
+	var errOut map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&errOut); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || errOut["code"] != "invalid_out_dir" {
+		t.Fatalf("empty out_dir = status %d %+v, want 400 invalid_out_dir", resp.StatusCode, errOut)
+	}
+
+	// Open SSE stream to capture export_markdown completion
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	req.AddCookie(cookie)
+	sseResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	exportDir := filepath.Join(tmp, "md-out")
+	resp = doAPI(t, ts, http.MethodPost, "/api/v1/export-md", cookie, csrf, map[string]any{
+		"out_dir":    exportDir,
+		"only_uuids": []string{convID},
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST export-md status = %d, want 202", resp.StatusCode)
+	}
+
+	scanner := bufio.NewScanner(sseResp.Body)
+	var lastEvent string
+	var completedData string
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "event: ") {
+			lastEvent = strings.TrimPrefix(line, "event: ")
+		} else if strings.HasPrefix(line, "data: ") && lastEvent == "job_completed" {
+			completedData = strings.TrimPrefix(line, "data: ")
+			break
+		}
+	}
+	if completedData == "" {
+		t.Fatalf("did not receive job_completed SSE event for export_markdown")
+	}
+	var ev struct {
+		Op      string `json:"op"`
+		Payload struct {
+			Result struct {
+				Count int      `json:"count"`
+				Files []string `json:"files"`
+			} `json:"result"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(completedData), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Op != "export_markdown" || ev.Payload.Result.Count != 1 || len(ev.Payload.Result.Files) != 1 {
+		t.Fatalf("unexpected export_markdown result: %+v", ev)
+	}
+	if _, err := os.Stat(ev.Payload.Result.Files[0]); err != nil {
+		t.Fatalf("exported markdown missing on disk %q: %v", ev.Payload.Result.Files[0], err)
+	}
+
+	// Push & Pull reject prune/prune_ignored combined with only_uuids
+	for _, ep := range []string{"/api/v1/push", "/api/v1/pull"} {
+		for _, flag := range []string{"prune", "prune_ignored"} {
+			body := map[string]any{
+				flag:         true,
+				"only_uuids": []string{convID},
+			}
+			resp = doAPI(t, ts, http.MethodPost, ep, cookie, csrf, body)
+			var optErr map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&optErr); err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || optErr["code"] != "invalid_options" {
+				t.Fatalf("%s with %s+only_uuids = status %d %+v, want 400 invalid_options", ep, flag, resp.StatusCode, optErr)
+			}
+		}
+	}
+}
+
+func TestHelpManEndpointWithoutConfig(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "nonexistent", "config.yaml")
+	svc := app.NewService(app.Options{
+		ConfigPath:        cfgPath,
+		Translator:        i18n.New(i18n.LocaleEn),
+		NonInteractiveGit: true,
+	})
+	srv, err := NewServer(Options{
+		Service: svc,
+		Version: "test-no-cfg",
+		Locale:  "en",
+		NoOpen:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	if tcpAddr, ok := ts.Listener.Addr().(*net.TCPAddr); ok {
+		srv.setActualPort(tcpAddr.Port)
+	}
+	defer ts.Close()
+
+	cookie := authCookie(t, srv, ts)
+	for _, loc := range []string{"en", "es"} {
+		resp := doAPI(t, ts, http.MethodGet, "/api/v1/help/man?locale="+loc, cookie, nil, nil)
+		var doc ManDocument
+		if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || doc.Locale != loc || doc.Title != "AGYSYNC" || len(doc.Sections) == 0 {
+			t.Fatalf("help/man?locale=%s = status %d title=%q sections=%d", loc, resp.StatusCode, doc.Title, len(doc.Sections))
+		}
+	}
 }

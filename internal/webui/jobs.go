@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bgaitanc/agysync/internal/app"
 	"github.com/bgaitanc/agysync/internal/config"
+	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/syncer"
 )
 
@@ -139,7 +141,8 @@ func (jm *JobManager) StartJob(
 		Status:    "running",
 		StartedAt: time.Now().UTC(),
 	}
-	jm.active = &info
+	activeCopy := info
+	jm.active = &activeCopy
 	jm.cancel = cancel
 	jm.mu.Unlock()
 
@@ -242,8 +245,15 @@ func classifyError(err error) (status int, code string, hint string) {
 	if err == nil {
 		return http.StatusOK, "", ""
 	}
-	var cfgMissing *app.ConfigMissingError
+	var (
+		cfgMissing *app.ConfigMissingError
+		parseErr   *ignore.ParseError
+	)
 	switch {
+	case errors.As(err, &parseErr):
+		return http.StatusBadRequest, "ignore_parse_error", ""
+	case errors.Is(err, os.ErrExist):
+		return http.StatusConflict, "already_exists", ""
 	case errors.Is(err, app.ErrOperationInProgress) || strings.Contains(err.Error(), app.ErrOperationInProgress.Error()):
 		return http.StatusConflict, "operation_in_progress", ""
 	case errors.Is(err, syncer.ErrAntigravityRunning):

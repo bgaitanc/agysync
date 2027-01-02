@@ -2,13 +2,22 @@ import {
   ApiError,
   type BackupSummary,
   type BrowseResult,
+  type CheckIgnoreReport,
   type Config,
   type ConfigEntry,
   type ConfigMutationResult,
+  type ConvBrief,
+  type ExportMarkdownOptions,
+  type IgnoreCheckRequest,
+  type IgnoreFileContent,
+  type IgnoreShowResult,
+  type IgnoreValidationResult,
   type InitDefaultsResponse,
   type InitOptions,
   type InitResult,
   type JobInfo,
+  type Locale,
+  type ManDocument,
   type MergeProjectsOptions,
   type MergeProjectsReport,
   type MetaResponse,
@@ -37,6 +46,14 @@ export interface AgysyncClient {
   mergeProjects(opts: MergeProjectsOptions): Promise<{ report?: MergeProjectsReport; job?: JobInfo }>;
   listBackups(): Promise<{ backup_dir: string; backups: BackupSummary[] }>;
   restoreBackup(target: string, keepCreated: boolean): Promise<{ job: JobInfo }>;
+  readIgnore(local: boolean): Promise<IgnoreFileContent>;
+  initIgnore(opts: { local: boolean; force?: boolean; locale?: string }): Promise<IgnoreFileContent>;
+  saveIgnore(local: boolean, content: string): Promise<IgnoreValidationResult>;
+  showIgnore(local?: boolean): Promise<IgnoreShowResult>;
+  checkIgnore(req: IgnoreCheckRequest): Promise<CheckIgnoreReport>;
+  listConversations(): Promise<{ conversations: ConvBrief[] }>;
+  exportMarkdown(opts: ExportMarkdownOptions): Promise<{ job: JobInfo }>;
+  getHelpMan(locale?: Locale): Promise<ManDocument>;
   runDoctor(): Promise<{ job: JobInfo }>;
   cancelJob(jobId: string): Promise<{ canceled: boolean }>;
   browseDir(path: string, showHidden: boolean): Promise<BrowseResult>;
@@ -72,7 +89,12 @@ class HttpClient implements AgysyncClient {
         resp.status,
         String(data.code ?? 'http_error'),
         String(data.error ?? `HTTP ${resp.status}`),
-        String(data.hint_code ?? '')
+        String(data.hint_code ?? ''),
+        {
+          source: typeof data.source === 'string' ? data.source : undefined,
+          line: typeof data.line === 'number' ? data.line : undefined,
+          detail: typeof data.detail === 'string' ? data.detail : undefined,
+        }
       );
     }
     return data as T;
@@ -154,6 +176,45 @@ class HttpClient implements AgysyncClient {
       target,
       keep_created: keepCreated,
     });
+  }
+
+  readIgnore(local: boolean) {
+    return this.request<IgnoreFileContent>(
+      'GET',
+      `/api/v1/ignore?local=${local ? 'true' : 'false'}`
+    );
+  }
+
+  initIgnore(opts: { local: boolean; force?: boolean; locale?: string }) {
+    return this.request<IgnoreFileContent>('POST', '/api/v1/ignore/init', opts);
+  }
+
+  saveIgnore(local: boolean, content: string) {
+    return this.request<IgnoreValidationResult>('PUT', '/api/v1/ignore', { local, content });
+  }
+
+  showIgnore(local = false) {
+    return this.request<IgnoreShowResult>(
+      'GET',
+      `/api/v1/ignore/show?local=${local ? 'true' : 'false'}`
+    );
+  }
+
+  checkIgnore(req: IgnoreCheckRequest) {
+    return this.request<CheckIgnoreReport>('POST', '/api/v1/ignore/check', req);
+  }
+
+  listConversations() {
+    return this.request<{ conversations: ConvBrief[] }>('GET', '/api/v1/conversations');
+  }
+
+  exportMarkdown(opts: ExportMarkdownOptions) {
+    return this.request<{ job: JobInfo }>('POST', '/api/v1/export-md', opts);
+  }
+
+  getHelpMan(locale?: Locale) {
+    const q = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+    return this.request<ManDocument>('GET', `/api/v1/help/man${q}`);
   }
 
   runDoctor() {

@@ -34,6 +34,11 @@ const errorMsg = ref('');
 const gitAuthHint = ref(false);
 const noIgnore = ref(false);
 const activeTab = ref<'only_local' | 'only_repo' | 'local_newer' | 'repo_newer'>('only_local');
+const searchQuery = ref('');
+
+// Direction-scoped selection sets
+const selectedPushIds = ref<Set<string>>(new Set());
+const selectedPullIds = ref<Set<string>>(new Set());
 
 // Sync options
 const optForce = ref(false);
@@ -65,12 +70,94 @@ const activeList = computed<ConvBrief[]>(() => {
   return status.value[activeTab.value] ?? [];
 });
 
+const filteredActiveList = computed<ConvBrief[]>(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return activeList.value;
+  return activeList.value.filter(
+    (item) =>
+      (item.title || '').toLowerCase().includes(q) || item.id.toLowerCase().includes(q)
+  );
+});
+
+const isPushTab = computed(
+  () => activeTab.value === 'only_local' || activeTab.value === 'local_newer'
+);
+
+const currentSelection = computed(() =>
+  isPushTab.value ? selectedPushIds.value : selectedPullIds.value
+);
+
+const hasAnySelection = computed(
+  () => selectedPushIds.value.size > 0 || selectedPullIds.value.size > 0
+);
+
+const allVisibleSelected = computed(() => {
+  if (!filteredActiveList.value.length) return false;
+  return filteredActiveList.value.every((item) => currentSelection.value.has(item.id));
+});
+
+function toggleItemSelection(id: string) {
+  const next = new Set(currentSelection.value);
+  if (next.has(id)) {
+    next.delete(id);
+  } else {
+    next.add(id);
+  }
+  if (isPushTab.value) {
+    selectedPushIds.value = next;
+  } else {
+    selectedPullIds.value = next;
+  }
+}
+
+function toggleAllVisible() {
+  const next = new Set(currentSelection.value);
+  if (allVisibleSelected.value) {
+    for (const item of filteredActiveList.value) {
+      next.delete(item.id);
+    }
+  } else {
+    for (const item of filteredActiveList.value) {
+      next.add(item.id);
+    }
+  }
+  if (isPushTab.value) {
+    selectedPushIds.value = next;
+  } else {
+    selectedPullIds.value = next;
+  }
+}
+
+function clearPushSelection() {
+  selectedPushIds.value = new Set();
+}
+
+function clearPullSelection() {
+  selectedPullIds.value = new Set();
+}
+
+function pruneStaleSelections(rep: StatusReport) {
+  const pushValid = new Set<string>([
+    ...(rep.only_local ?? []).map((c) => c.id),
+    ...(rep.local_newer ?? []).map((c) => c.id),
+  ]);
+  const pullValid = new Set<string>([
+    ...(rep.only_repo ?? []).map((c) => c.id),
+    ...(rep.repo_newer ?? []).map((c) => c.id),
+  ]);
+  const nextPush = new Set([...selectedPushIds.value].filter((id) => pushValid.has(id)));
+  const nextPull = new Set([...selectedPullIds.value].filter((id) => pullValid.has(id)));
+  if (nextPush.size !== selectedPushIds.value.size) selectedPushIds.value = nextPush;
+  if (nextPull.size !== selectedPullIds.value.size) selectedPullIds.value = nextPull;
+}
+
 async function refresh() {
   loading.value = true;
   errorMsg.value = '';
   try {
     const res = await apiClient.getStatus(noIgnore.value);
     status.value = res.report;
+    pruneStaleSelections(res.report);
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : String(err);
   } finally {
@@ -79,11 +166,13 @@ async function refresh() {
 }
 
 function buildPushOpts(pretend: boolean) {
+  const hasPushSel = selectedPushIds.value.size > 0;
   return {
     pretend,
+    only_uuids: hasPushSel ? Array.from(selectedPushIds.value) : undefined,
     force: optForce.value,
-    prune: optPrune.value,
-    prune_ignored: optPruneIgnored.value,
+    prune: hasPushSel ? false : optPrune.value,
+    prune_ignored: hasPushSel ? false : optPruneIgnored.value,
     no_ignore: noIgnore.value,
     no_git_push: optNoGitPush.value,
     include_thinking: optIncludeThinking.value,
@@ -92,11 +181,13 @@ function buildPushOpts(pretend: boolean) {
 }
 
 function buildPullOpts(pretend: boolean) {
+  const hasPullSel = selectedPullIds.value.size > 0;
   return {
     pretend,
+    only_uuids: hasPullSel ? Array.from(selectedPullIds.value) : undefined,
     force_overwrite: optForce.value,
-    prune: optPrune.value,
-    prune_ignored: optPruneIgnored.value,
+    prune: hasPullSel ? false : optPrune.value,
+    prune_ignored: hasPullSel ? false : optPruneIgnored.value,
     no_ignore: noIgnore.value,
     refresh_hub_cache: optRefreshHub.value,
     no_backup: optNoBackup.value,
@@ -122,7 +213,9 @@ async function simulate(action: 'push' | 'pull') {
 }
 
 function requestRun(action: 'push' | 'pull') {
-  if (optPrune.value || optPruneIgnored.value) {
+  const hasDirSel =
+    action === 'push' ? selectedPushIds.value.size > 0 : selectedPullIds.value.size > 0;
+  if (!hasDirSel && (optPrune.value || optPruneIgnored.value)) {
     pendingAction.value = action;
     confirmOpen.value = true;
     return;
@@ -274,6 +367,9 @@ onUnmounted(() => {
 
     <div v-if="staleTotal > 0" class="banner banner-warn">
       <span>{{ t('dashboard.staleIgnored', { n: staleTotal }) }}</span>
+      <button class="btn btn-sm" @click="emit('navigate', 'ignore')">
+        {{ t('dashboard.openIgnoreRules') }}
+      </button>
     </div>
 
     <div v-if="status?.unmapped_uris?.length" class="banner banner-warn">
@@ -296,12 +392,33 @@ onUnmounted(() => {
 
       <div class="options-grid">
         <label class="toggle"><input v-model="optForce" type="checkbox" /><span>{{ t('dashboard.optForce') }}</span></label>
-        <label class="toggle"><input v-model="optPrune" type="checkbox" /><span>{{ t('dashboard.optPrune') }}</span></label>
-        <label class="toggle"><input v-model="optPruneIgnored" type="checkbox" /><span>{{ t('dashboard.optPruneIgnored') }}</span></label>
+        <label class="toggle" :title="hasAnySelection ? t('dashboard.pruneDisabledBySelection') : undefined">
+          <input v-model="optPrune" type="checkbox" :disabled="hasAnySelection" />
+          <span :class="{ muted: hasAnySelection }">{{ t('dashboard.optPrune') }}</span>
+        </label>
+        <label class="toggle" :title="hasAnySelection ? t('dashboard.pruneDisabledBySelection') : undefined">
+          <input v-model="optPruneIgnored" type="checkbox" :disabled="hasAnySelection" />
+          <span :class="{ muted: hasAnySelection }">{{ t('dashboard.optPruneIgnored') }}</span>
+        </label>
         <label class="toggle"><input v-model="optNoGitPush" type="checkbox" /><span>{{ t('dashboard.optNoGitPush') }}</span></label>
         <label class="toggle"><input v-model="optIncludeThinking" type="checkbox" /><span>{{ t('dashboard.optIncludeThinking') }}</span></label>
         <label class="toggle"><input v-model="optRefreshHub" type="checkbox" /><span>{{ t('dashboard.optRefreshHub') }}</span></label>
         <label class="toggle"><input v-model="optNoBackup" type="checkbox" /><span>{{ t('dashboard.optNoBackup') }}</span></label>
+      </div>
+
+      <p v-if="hasAnySelection" class="muted" style="font-size: 12px">
+        {{ t('dashboard.pruneDisabledBySelection') }}
+      </p>
+
+      <div v-if="hasAnySelection" class="row" style="gap: 8px">
+        <span v-if="selectedPushIds.size > 0" class="chip">
+          {{ t('dashboard.selectedPush', { n: selectedPushIds.size }) }}
+          <button class="chip-clear" :title="t('dashboard.clearSelection')" @click="clearPushSelection">✕</button>
+        </span>
+        <span v-if="selectedPullIds.size > 0" class="chip">
+          {{ t('dashboard.selectedPull', { n: selectedPullIds.size }) }}
+          <button class="chip-clear" :title="t('dashboard.clearSelection')" @click="clearPullSelection">✕</button>
+        </span>
       </div>
 
       <div class="field" style="max-width: 440px">
@@ -311,14 +428,14 @@ onUnmounted(() => {
 
       <div class="row">
         <button class="btn" :disabled="Boolean(activeJob)" @click="simulate('push')">
-          {{ t('dashboard.simulate') }} Push
+          {{ t('dashboard.simulate') }} Push{{ selectedPushIds.size ? ` (${selectedPushIds.size})` : '' }}
         </button>
         <button class="btn" :disabled="Boolean(activeJob)" @click="simulate('pull')">
-          {{ t('dashboard.simulate') }} Pull
+          {{ t('dashboard.simulate') }} Pull{{ selectedPullIds.size ? ` (${selectedPullIds.size})` : '' }}
         </button>
         <div class="spacer" />
         <button class="btn btn-primary" :disabled="Boolean(activeJob)" @click="requestRun('push')">
-          {{ t('dashboard.runPush') }}
+          {{ t('dashboard.runPush') }}{{ selectedPushIds.size ? ` (${selectedPushIds.size})` : '' }}
         </button>
         <button
           class="btn btn-primary"
@@ -326,7 +443,7 @@ onUnmounted(() => {
           :title="running ? t('common.closeAgyFirst') : undefined"
           @click="requestRun('pull')"
         >
-          {{ t('dashboard.runPull') }}
+          {{ t('dashboard.runPull') }}{{ selectedPullIds.size ? ` (${selectedPullIds.size})` : '' }}
         </button>
       </div>
 
@@ -426,18 +543,50 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div v-if="!activeList.length" class="empty-state">{{ t('dashboard.emptyList') }}</div>
+      <div class="row" style="margin-bottom: 12px">
+        <input
+          v-model="searchQuery"
+          class="input"
+          style="max-width: 340px"
+          :placeholder="t('dashboard.searchPlaceholder')"
+        />
+        <div class="spacer" />
+        <button
+          v-if="filteredActiveList.length"
+          class="btn btn-sm"
+          @click="toggleAllVisible"
+        >
+          {{ allVisibleSelected ? t('dashboard.clearSelection') : t('dashboard.selectAllVisible') }}
+        </button>
+      </div>
+
+      <div v-if="!filteredActiveList.length" class="empty-state">{{ t('dashboard.emptyList') }}</div>
       <div v-else class="table-wrap">
         <table>
           <thead>
             <tr>
+              <th class="col-check">
+                <input
+                  type="checkbox"
+                  :checked="allVisibleSelected"
+                  :aria-label="t('dashboard.selectAllVisible')"
+                  @change="toggleAllVisible"
+                />
+              </th>
               <th>{{ t('dashboard.colID') }}</th>
               <th>{{ t('dashboard.colTitle') }}</th>
               <th>{{ t('dashboard.colSteps') }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in activeList" :key="item.id">
+            <tr v-for="item in filteredActiveList" :key="item.id">
+              <td class="col-check">
+                <input
+                  type="checkbox"
+                  :checked="currentSelection.has(item.id)"
+                  @change="toggleItemSelection(item.id)"
+                />
+              </td>
               <td class="mono">{{ item.id.slice(0, 8) }}</td>
               <td>{{ item.title || t('status.untitled') }}</td>
               <td class="muted">{{ t('status.steps', { n: item.step_count }) }}</td>

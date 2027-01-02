@@ -350,8 +350,12 @@ globales y la conectividad al remoto de GitHub.
 Inicia la interfaz web local embebida únicamente en \fB127.0.0.1\fR con token
 aleatorio por sesión (cookie \fBHttpOnly\fR, \fBSameSite=Strict\fR), validación
 estricta de \fBHost\fR/\fBOrigin\fR/CSRF y progreso en vivo por SSE con
-cancelación. Git se ejecuta con \fBGIT_TERMINAL_PROMPT=0\fR para no bloquearse
-sin TTY.
+cancelación. Ofrece paridad completa con la CLI: Panel con sincronización
+selectiva, asistente inicial y Ajustes, editor y simulador de
+\fB.agysyncignore\fR con validación atómica, exportador Markdown
+multi-selección, Diagnóstico, Respaldos, Gestor de proyectos y visor integrado
+del manual.
+Git se ejecuta con \fBGIT_TERMINAL_PROMPT=0\fR para no bloquearse sin TTY.
 .TP
 .BR \-\-port " \fIpuerto\fR"
 Puerto TCP local en \fB127.0.0.1\fR (por defecto \fB0\fR para puerto efímero).

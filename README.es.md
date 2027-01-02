@@ -328,7 +328,7 @@ agysync pull
   Verifica la instalación de `git`, sintaxis de `config.yaml`, estado del daemon de Antigravity, integridad (`PRAGMA integrity_check`) de `conversation_summaries.db` y cada `conversations/*.db`, cobertura de `roots` y conexión al remoto de GitHub.
 
 - **`agysync ui [opciones]`**
-  Inicia la interfaz web local embebida (Vue 3) únicamente en `127.0.0.1` con token aleatorio de sesión (cookie `HttpOnly; SameSite=Strict`), validación estricta de `Host`/`Origin`/CSRF y progreso en vivo por Server-Sent Events (SSE) con cancelación. Incluye Panel de sincronización (`status`, `push`, `pull` con vista previa `pretend`), asistente inicial y Ajustes (`init`, `config`), Diagnóstico (`doctor`), Respaldos (`restore-backup`) y Gestor de proyectos (`merge-projects`).
+  Inicia la interfaz web local embebida (Vue 3) únicamente en `127.0.0.1` con token aleatorio de sesión (cookie `HttpOnly; SameSite=Strict`), validación estricta de `Host`/`Origin`/CSRF y progreso en vivo por Server-Sent Events (SSE) con cancelación. Ofrece paridad completa con la CLI: Panel de sincronización (`status`, `push`, `pull` con vista previa `pretend`, búsqueda y selección múltiple por dirección), asistente inicial y Ajustes (`init`, `config`), editor de `.agysyncignore` con validación atómica `file:line` y simulador (`ignore`), exportador Markdown multi-selección (`export-md`), Diagnóstico (`doctor`), Respaldos (`restore-backup`), Gestor de proyectos (`merge-projects`) y visor integrado de Ayuda y manual (`man`).
   - `--port <puerto>`: Puerto TCP local en `127.0.0.1` (`0` = puerto efímero aleatorio, por defecto).
   - `-n, --no-open`: Imprime la URL autenticada sin abrir el navegador predeterminado automáticamente.
 
