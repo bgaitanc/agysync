@@ -27,6 +27,7 @@ Comandos:
   export-md       Exporta conversaciones locales a archivos Markdown legibles
   restore-backup  Lista o restaura un respaldo automático pre-sync
   doctor          Verifica dependencias, integridad SQLite, rutas y acceso remoto
+  ui              Inicia la interfaz web local embebida en 127.0.0.1
   man             Imprime la página de manual en formato roff (redirige a "man -l -")
   version         Muestra la versión instalada
 
@@ -311,6 +312,16 @@ Ejecuta "agysync ignore <acción> --help" para ver detalles de cada acción.`,
 	// man command
 	KeyManUsageHeader: "Uso: agysync man [opciones]\n\nImprime la página de manual agysync(1) embebida en formato roff.",
 	KeyManArgsErr:     "man no acepta argumentos posicionales",
+
+	// ui command
+	KeyUIUsageHeader:     "Uso: agysync ui [opciones]\n\nInicia la interfaz web local embebida únicamente en 127.0.0.1.",
+	KeyUIFlagPort:        "Puerto TCP local en 127.0.0.1 (0 = puerto efímero aleatorio)",
+	KeyUIFlagNoOpen:      "No abrir el navegador predeterminado automáticamente",
+	KeyUIInvalidPort:     "puerto inválido %d (rango esperado 0-65535)",
+	KeyUIArgsErr:         "ui no acepta argumentos posicionales",
+	KeyUIListening:       "Interfaz web de agysync escuchando en: %s (pulsa Ctrl+C para salir)",
+	KeyUIOpenBrowserWarn: "No se pudo abrir el navegador automáticamente: %v",
+	KeyUIShuttingDown:    "Cerrando interfaz web...",
 
 	// internal/safety
 	KeyDaemonActivePID:  "proceso activo con PID %d (%s)",

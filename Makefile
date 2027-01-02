@@ -20,6 +20,7 @@ endif
 EXPLICIT_VERSION := $(if $(filter command line,$(origin VERSION)),$(VERSION),)
 
 .PHONY: help test build install build-all install-man uninstall-man clean \
+        ui-check ui-build \
         release release-patch release-minor release-major
 
 help:
@@ -30,6 +31,8 @@ help:
 	@echo "  make build-all                    Cross-compile linux/windows/darwin binaries into dist/"
 	@echo "  make install-man [PREFIX=...]     Install EN and ES man pages"
 	@echo "  make uninstall-man [PREFIX=...]   Remove installed man pages"
+	@echo "  make ui-check                     Run Vue 3 TypeScript check (web/)"
+	@echo "  make ui-build                     Build embedded web UI into internal/webui/dist/"
 	@echo "  make clean                        Remove bin/ and dist/"
 	@echo ""
 	@echo "Release targets:"
@@ -72,6 +75,12 @@ uninstall-man:
 
 clean:
 	rm -rf bin dist
+
+ui-check:
+	cd web && npm run check
+
+ui-build:
+	cd web && npm ci && npm run build
 
 release-patch:
 	@./scripts/release.sh patch $(RELEASE_FLAGS)

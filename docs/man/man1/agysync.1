@@ -333,6 +333,20 @@ Verify \fBgit\fR availability, \fBconfig.yaml\fR syntax, Antigravity daemon
 status, SQLite integrity (\fBPRAGMA integrity_check\fR) for
 \fBconversation_summaries.db\fR and every \fBconversations/*.db\fR, \fBroots\fR
 coverage, global customizations, and GitHub remote connectivity.
+.SS ui
+.B agysync ui
+.RI [ options ]
+.PP
+Start the embedded local web UI strictly on \fB127.0.0.1\fR with a random
+per-session token cookie (\fBHttpOnly\fR, \fBSameSite=Strict\fR), strict
+\fBHost\fR/\fBOrigin\fR/CSRF checks, and live SSE progress with cancellation.
+Git runs with \fBGIT_TERMINAL_PROMPT=0\fR to avoid hanging without a TTY.
+.TP
+.BR \-\-port " \fIport\fR"
+Local TCP port on \fB127.0.0.1\fR (default \fB0\fR for an ephemeral port).
+.TP
+.BR \-n ", " \-\-no\-open
+Print the authenticated URL without opening the default browser automatically.
 .SS man
 .B agysync man
 .RI [ options ]

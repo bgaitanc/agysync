@@ -27,8 +27,29 @@ jobs:
       - name: Run tests
         run: ${{ matrix.test_cmd }}
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+      - name: Typecheck frontend
+        working-directory: web
+        run: npm run check
+      - name: Build embedded web UI
+        working-directory: web
+        run: npm run build
+      - name: Verify embedded dist is up to date
+        run: git diff --exit-code internal/webui/dist
+
   build:
-    needs: test
+    needs: [test, web]
     runs-on: ubuntu-latest
     permissions:
       contents: write

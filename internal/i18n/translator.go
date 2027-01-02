@@ -261,6 +261,16 @@ const (
 	KeyManUsageHeader Key = "man.usage_header"
 	KeyManArgsErr     Key = "man.args_err"
 
+	// ui command
+	KeyUIUsageHeader     Key = "ui.usage_header"
+	KeyUIFlagPort        Key = "ui.flag.port"
+	KeyUIFlagNoOpen      Key = "ui.flag.no_open"
+	KeyUIInvalidPort     Key = "ui.invalid_port"
+	KeyUIArgsErr         Key = "ui.args_err"
+	KeyUIListening       Key = "ui.listening"
+	KeyUIOpenBrowserWarn Key = "ui.open_browser_warn"
+	KeyUIShuttingDown    Key = "ui.shutting_down"
+
 	// internal/safety
 	KeyDaemonActivePID       Key = "daemon.active_pid"
 	KeyDaemonActivePort      Key = "daemon.active_port"

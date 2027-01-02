@@ -177,6 +177,8 @@ func runWithContext(ctx context.Context, args []string, in io.Reader, out, errOu
 		return cmdRestoreBackup(ctx, opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "doctor":
 		return cmdDoctor(ctx, opts, subArgs, out, errOut, tr, outStyle, errStyle, colorMode)
+	case "ui":
+		return cmdUI(ctx, opts, subArgs, out, errOut, tr, outStyle, errStyle)
 	case "man":
 		return cmdMan(opts, subArgs, out, errOut, tr, errStyle)
 	default:

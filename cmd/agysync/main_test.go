@@ -1098,3 +1098,34 @@ func TestIgnoreSubcommandCLIAndDoctor(t *testing.T) {
 		t.Fatalf("config get tags failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 }
+
+func TestUISubcommandFlagsAndHelp(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"ui", "--help", "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("ui --help exit = %d, want 0 (err=%q)", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "--port") || !strings.Contains(errOut.String(), "-n, --no-open") {
+		t.Fatalf("expected --port and -n, --no-open in EN ui help, got %q", errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"-l", "es", "ui", "-h", "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("es ui -h exit = %d, want 0", code)
+	}
+	if !strings.Contains(errOut.String(), "127.0.0.1") || !strings.Contains(errOut.String(), "--no-open") {
+		t.Fatalf("expected ES ui help, got %q", errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"ui", "--port", "99999", "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 2 {
+		t.Fatalf("invalid port exit = %d, want 2 (err=%q)", code, errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"ui", "extra-arg", "--color", "never"}, strings.NewReader(""), &out, &errOut); code != 2 {
+		t.Fatalf("positional arg exit = %d, want 2 (err=%q)", code, errOut.String())
+	}
+}

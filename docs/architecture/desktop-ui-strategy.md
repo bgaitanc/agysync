@@ -2,7 +2,7 @@
 
 > Documento vivo en español para planificar, actualizar y ejecutar la evolución de `agysync` desde una herramienta exclusivamente CLI hacia una experiencia gráfica con paridad completa, sin sacrificar la filosofía del proyecto: núcleo Go puro (`CGO_ENABLED=0`), multiplataforma (Linux, Windows, macOS) y mantenimiento sostenible.
 
-**Estado actual:** Fase 0 completada (núcleo Go preparado y descompuesto); listo para iniciar Fase 1 (`agysync ui`).
+**Estado actual:** Fase 1 completada (`agysync ui` con Vue 3 embebido en `127.0.0.1`); listo para Fase 2 (editor `.agysyncignore`, exportador Markdown selectivo y envoltorio opcional Wails).
 
 ---
 
@@ -150,19 +150,44 @@ flowchart TD
 - [x] Verificar con `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null go test -v -race ./...`, `go vet` multi-OS (`CGO_ENABLED=0` en FreeBSD) y `make build-all`.
 
 ### Fase 1 — Web UI local embebida (`agysync ui`)
-- [ ] Definir transporte HTTP JSON + SSE sobre `127.0.0.1` en `internal/webui` usando `app.Service` con `NonInteractiveGit: true`.
-- [ ] Implementar seguridad loopback: puerto efímero, token efímero por sesión y validación de `Host`/`Origin`.
-- [ ] Construir frontend (Svelte/React + TypeScript) compilado a assets estáticos embebidos con `//go:embed`.
-- [ ] Entregar las 5 pantallas core:
-  - [ ] Dashboard (`status` + polling de Antigravity + acciones `push`/`pull` con `pretend` y cancelación).
-  - [ ] Asistente inicial y Ajustes (`init` + `config`).
-  - [ ] Diagnóstico (`doctor` con streaming SSE).
-  - [ ] Historial de respaldos (`restore-backup`).
-  - [ ] Gestor de proyectos (`merge-projects`).
-- [ ] Añadir subcomando `agysync ui` y actualizar documentación bilingüe (`README.md`, `README.es.md`, man pages EN/ES) en ese PR.
+- [x] Definir transporte HTTP JSON + SSE sobre `127.0.0.1` en `internal/webui` usando `app.Service` con `NonInteractiveGit: true`.
+- [x] Implementar seguridad loopback: puerto efímero, token efímero por sesión (cookie `HttpOnly; SameSite=Strict` + `303`) y validación de `Host`/`Origin`/CSRF (`X-Agysync-CSRF: 1`).
+- [x] Construir frontend **Vue 3 + Vite + TypeScript + `vue-tsc`** compilado de forma determinista a `internal/webui/dist/` y embebido con `//go:embed all:dist` (`Cache-Control: no-store`).
+- [x] Entregar las 5 pantallas core:
+  - [x] Dashboard (`status` + polling de Antigravity + acciones `push`/`pull` con `pretend` y cancelación).
+  - [x] Asistente inicial y Ajustes (`init` + `config` + `FolderPickerModal` con toggle de ocultos).
+  - [x] Diagnóstico (`doctor` con streaming SSE).
+  - [x] Historial de respaldos (`restore-backup`).
+  - [x] Gestor de proyectos (`merge-projects`).
+- [x] Añadir subcomando `agysync ui` (`--port`, `-n, --no-open`) y actualizar documentación bilingüe (`README.md`, `README.es.md`, man pages EN/ES).
 
-### Fase 2 — Paridad total y envoltorio de escritorio nativo (Wails)
-- [ ] Añadir editor visual y simulador `.agysyncignore` (`IgnoreRead`, `IgnoreSaveAndValidate`, `IgnoreCheck`).
-- [ ] Añadir exportador Markdown selectivo (`ListConversations` + `OnlyUUIDs`).
-- [ ] Crear módulo aislado `desktop/` con su propio `go.mod` usando Wails y reutilizando el frontend estático de Fase 1 + diálogos nativos de selección de carpeta.
-- [ ] Configurar pipeline de empaquetado/publicación separado para artefactos de escritorio (Linux/Windows/macOS).
+### Fase 2A — Paridad 100% con el CLI en `agysync ui` (mantiene `CGO_ENABLED=0`)
+> *Objetivo:* cubrir el 100% de las capacidades del CLI en la Web UI embebida sin añadir CGo ni dependencias nativas.
+
+- **2A.1 — Endpoints REST faltantes (`internal/webui`):**
+  - [ ] Exponer `.agysyncignore`: `GET /api/v1/ignore` (`IgnoreRead`), `POST /api/v1/ignore/init` (`IgnoreInit`), `PUT /api/v1/ignore` (`IgnoreSaveAndValidate` con error estructurado `file:line`), `GET /api/v1/ignore/show` (`IgnoreShow`) y `POST /api/v1/ignore/check` (`IgnoreCheck`).
+  - [ ] Exponer conversaciones y exportador Markdown: `GET /api/v1/conversations` (`ListConversations`) y `POST /api/v1/export-md` (`ExportMarkdown` como job SSE con `only_uuids`).
+  - [ ] Exponer ayuda embebida: `GET /api/v1/help/man` (secciones de `docs/man` por idioma).
+  - [ ] Extender `AgysyncClient` (`web/src/lib/api/client.ts`) y añadir pruebas HTTP en `internal/webui/server_test.go`.
+- **2A.2 — Vista `.agysyncignore` (`IgnoreView.vue`):**
+  - [ ] Pestañas **Repo** vs **Local**, creación desde plantilla y editor con validación atómica `file:line` resaltando la línea con error.
+  - [ ] Simulador interactivo (`IgnoreCheck`) por OS (`linux`/`windows`/`darwin`/`freebsd`), máquina y tags, mostrando reglas heredadas y avisos de snapshots obsoletos (`stale_ignored_in_repo`).
+- **2A.3 — Vista Exportador Markdown (`ExportView.vue`):**
+  - [ ] Tabla buscable/filtrable por proyecto con checkboxes multi-selección (`only_uuids`), toggles `include_thinking` / `no_ignore` y `FolderPickerModal` para carpeta de salida.
+- **2A.4 — Pulido UX y paridad final:**
+  - [ ] Buscador/filtro en tablas del Dashboard y selección puntual (`only_uuids`) para `push`/`pull`.
+  - [ ] Vista de Ayuda / Acerca de integrada.
+  - [ ] Actualizar documentación bilingüe (`README.md`, `README.es.md`, man pages EN/ES si aplica) y validar con `npm run check && npm run build`, `go test -race ./...` y `make build-all`.
+
+### Fase 2B — Cliente de escritorio nativo con Wails (`desktop/` aislado)
+> *Objetivo:* entregar una app de escritorio nativa con ventana propia y diálogos del SO reutilizando el 100% del frontend Vue 3 de Fase 1/2A, manteniendo `cmd/agysync` 100% `CGO_ENABLED=0`.
+
+- **2B.1 — Módulo aislado `desktop/`:**
+  - [ ] Inicializar `desktop/go.mod` importando el núcleo `github.com/bgaitanc/agysync/internal/app` (o `replace ..`) con Wails (`v2` estable o `v3`) para que `go install github.com/bgaitanc/agysync/cmd/agysync@latest` nunca arrastre CGo ni WebKitGTK.
+  - [ ] Exponer bindings Go (`desktop/app.go`) envolviendo `internal/app.Service` (`NonInteractiveGit: true`), emitiendo progreso/warnings/doctor con `runtime.EventsEmit` y diálogo nativo `runtime.OpenDirectoryDialog`.
+- **2B.2 — Adaptador frontend `WailsClient`:**
+  - [ ] Implementar `WailsClient` sobre la interfaz `AgysyncClient` (`web/src/lib/api/client.ts`), detectando automáticamente el runtime Wails vs HTTP (`window.go` / `window.runtime`).
+  - [ ] Delegar la selección de carpetas al diálogo nativo del SO en modo Wails (conservando `FolderPickerModal.vue` en modo `agysync ui`).
+- **2B.3 — Empaquetado y CI separado:**
+  - [ ] Añadir workflow independiente `.github/workflows/desktop.yml` con runners nativos (`ubuntu-latest`, `windows-latest`, `macos-latest`) para generar artefactos de escritorio (AppImage/`.deb`, `.exe`/NSIS, `.app`/`.dmg`).
+  - [ ] Documentar requisitos de runtime (`webkit2gtk` en Linux, WebView2 en Windows) y consideraciones de firma/notarización (macOS Gatekeeper / Windows SmartScreen).

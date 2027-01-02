@@ -27,6 +27,7 @@ Commands:
   export-md       Export local conversations to readable Markdown files
   restore-backup  List or restore an automatic pre-sync backup
   doctor          Verify dependencies, SQLite integrity, path roots, and remote access
+  ui              Start the embedded local web UI on 127.0.0.1
   man             Print the manual page in roff format (pipe to "man -l -")
   version         Print the installed version
 
@@ -311,6 +312,16 @@ Run "agysync ignore <action> --help" for action-specific options.`,
 	// man command
 	KeyManUsageHeader: "Usage: agysync man [options]\n\nPrint the embedded agysync(1) manual page in roff format.",
 	KeyManArgsErr:     "man does not accept positional arguments",
+
+	// ui command
+	KeyUIUsageHeader:     "Usage: agysync ui [options]\n\nStart the embedded local web UI strictly on 127.0.0.1.",
+	KeyUIFlagPort:        "Local TCP port on 127.0.0.1 (0 = random ephemeral port)",
+	KeyUIFlagNoOpen:      "Do not open the default browser automatically",
+	KeyUIInvalidPort:     "invalid port %d (expected 0-65535)",
+	KeyUIArgsErr:         "ui does not accept positional arguments",
+	KeyUIListening:       "agysync web UI listening at: %s (press Ctrl+C to stop)",
+	KeyUIOpenBrowserWarn: "Could not open browser automatically: %v",
+	KeyUIShuttingDown:    "Shutting down web UI...",
 
 	// internal/safety
 	KeyDaemonActivePID:  "active process with PID %d (%s)",

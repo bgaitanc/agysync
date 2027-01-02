@@ -324,6 +324,11 @@ agysync pull
 - **`agysync doctor`**
   Checks `git` availability, `config.yaml` syntax, Antigravity daemon status, SQLite integrity (`PRAGMA integrity_check`) for `conversation_summaries.db` and every `conversations/*.db`, `roots` coverage, and GitHub remote connectivity.
 
+- **`agysync ui [options]`**
+  Starts the embedded local web UI (Vue 3) strictly on `127.0.0.1` using a random session token (`HttpOnly; SameSite=Strict` cookie), strict `Host`/`Origin`/CSRF checks, and live Server-Sent Events (SSE) progress with cancellation. Covers Dashboard/sync (`status`, `push`, `pull` with `pretend` preview), setup wizard/settings (`init`, `config`), diagnostics (`doctor`), backups (`restore-backup`), and project merging (`merge-projects`).
+  - `--port <port>`: Local TCP port on `127.0.0.1` (`0` = random ephemeral port, default).
+  - `-n, --no-open`: Print the authenticated URL without opening the default browser automatically.
+
 - **`agysync man`**
   Prints the embedded `agysync(1)` manual page in roff format, honoring `-l, --lang` and `AGYSYNC_LANG` (pipe to `man -l -` to view interactively).
 

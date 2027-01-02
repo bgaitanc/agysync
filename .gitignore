@@ -1,5 +1,6 @@
 bin/
-dist/
+/dist/
+web/node_modules/
 .directory
 *.exe
 *.out

@@ -342,6 +342,21 @@ estado del daemon de Antigravity, la integridad SQLite
 (\fBPRAGMA integrity_check\fR) de \fBconversation_summaries.db\fR y cada
 \fBconversations/*.db\fR, la cobertura de \fBroots\fR, personalizaciones
 globales y la conectividad al remoto de GitHub.
+.SS ui
+.B agysync ui
+.RI [ opciones ]
+.PP
+Inicia la interfaz web local embebida únicamente en \fB127.0.0.1\fR con token
+aleatorio por sesión (cookie \fBHttpOnly\fR, \fBSameSite=Strict\fR), validación
+estricta de \fBHost\fR/\fBOrigin\fR/CSRF y progreso en vivo por SSE con
+cancelación. Git se ejecuta con \fBGIT_TERMINAL_PROMPT=0\fR para no bloquearse
+sin TTY.
+.TP
+.BR \-\-port " \fIpuerto\fR"
+Puerto TCP local en \fB127.0.0.1\fR (por defecto \fB0\fR para puerto efímero).
+.TP
+.BR \-n ", " \-\-no\-open
+Imprime la URL autenticada sin abrir el navegador predeterminado.
 .SS man
 .B agysync man
 .RI [ opciones ]
