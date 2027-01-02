@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -9,10 +10,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/bgaitanc/agysync/internal/config"
 	"github.com/bgaitanc/agysync/internal/customizations"
+	"github.com/bgaitanc/agysync/internal/gitrepo"
 	"github.com/bgaitanc/agysync/internal/i18n"
 	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/pathmap"
@@ -24,20 +27,30 @@ import (
 
 // ProgressEvent describes the current phase and optional item progress of a sync operation.
 type ProgressEvent struct {
-	Message string
-	Current int
-	Total   int
+	Phase   string `json:"phase,omitempty"`
+	Message string `json:"message"`
+	Current int    `json:"current,omitempty"`
+	Total   int    `json:"total,omitempty"`
+}
+
+// WarningEvent describes a structured non-fatal warning emitted during a sync operation.
+type WarningEvent struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Path    string `json:"path,omitempty"`
 }
 
 // Engine coordinates backup, path translation, Git operations, and safe SQLite merging.
 type Engine struct {
 	Cfg             *config.Config
 	Mapper          *pathmap.Mapper
+	Git             gitrepo.Client
 	RunningChecker  safety.RunningChecker
 	Translator      *i18n.Translator
 	Out             io.Writer
 	Err             io.Writer
 	OnProgress      func(ProgressEvent)
+	OnWarning       func(WarningEvent)
 	EnvOverride     *ignore.Env
 	LocalIgnorePath string
 }
@@ -55,11 +68,35 @@ func NewEngine(cfg *config.Config) *Engine {
 	return &Engine{
 		Cfg:             cfg,
 		Mapper:          pathmap.New(cfg.Roots, ""),
+		Git:             gitrepo.NewCLIClient(false),
 		RunningChecker:  safety.CheckAntigravityRunning,
 		Translator:      i18n.New(loc),
 		Out:             os.Stdout,
 		Err:             os.Stderr,
 		LocalIgnorePath: config.LocalIgnorePath(cfg),
+	}
+}
+
+func (e *Engine) gitClient() gitrepo.Client {
+	if e != nil && e.Git != nil {
+		return e.Git
+	}
+	return gitrepo.NewCLIClient(false)
+}
+
+func (e *Engine) emitWarning(code, message, p string) {
+	if e == nil {
+		return
+	}
+	if e.OnWarning != nil {
+		e.OnWarning(WarningEvent{
+			Code:    code,
+			Message: message,
+			Path:    p,
+		})
+	}
+	if e.Err != nil {
+		fmt.Fprintln(e.Err, message)
 	}
 }
 
@@ -187,18 +224,16 @@ func (e *Engine) customizationOptions(forceOverwrite, prune, pruneIgnored, force
 		Ignore:                 matcher,
 		Tombstones:             tombs,
 		Translator:             e.tr(),
+		OnWarning:              e.customizationWarningHook(),
 	}
 }
 
-func (e *Engine) outf(format string, args ...any) {
-	if e.Out != nil {
-		fmt.Fprintf(e.Out, format, args...)
+func (e *Engine) customizationWarningHook() func(code, message, path string) {
+	if e == nil || e.OnWarning == nil {
+		return nil
 	}
-}
-
-func (e *Engine) errf(format string, args ...any) {
-	if e.Err != nil {
-		fmt.Fprintf(e.Err, format, args...)
+	return func(code, message, p string) {
+		e.emitWarning(code, message, p)
 	}
 }
 
@@ -211,10 +246,126 @@ func (e *Engine) reportProgressStep(current, total int, key i18n.Key, args ...an
 		return
 	}
 	e.OnProgress(ProgressEvent{
+		Phase:   string(key),
 		Message: e.tr().T(key, args...),
 		Current: current,
 		Total:   total,
 	})
+}
+
+func hasUUIDFilter(onlyUUID string, onlyUUIDs []string) bool {
+	if strings.TrimSpace(onlyUUID) != "" {
+		return true
+	}
+	for _, u := range onlyUUIDs {
+		if strings.TrimSpace(u) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveUUIDFilters(onlyUUID string, onlyUUIDs []string, allIDs []string, tr *i18n.Translator) ([]string, error) {
+	if tr == nil {
+		tr = i18n.Default()
+	}
+	var raw []string
+	if strings.TrimSpace(onlyUUID) != "" {
+		raw = append(raw, onlyUUID)
+	}
+	for _, u := range onlyUUIDs {
+		if strings.TrimSpace(u) != "" {
+			raw = append(raw, u)
+		}
+	}
+	if len(raw) == 0 {
+		return allIDs, nil
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	for _, f := range raw {
+		matched, err := resolveUUIDFilter(f, allIDs, tr)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range matched {
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// ListLocalConversations returns a deterministic list of local conversations with resolved
+// titles (including annotation overrides) and project names. Strictly read-only.
+func (e *Engine) ListLocalConversations() ([]ConvBrief, error) {
+	return e.ListLocalConversationsContext(context.Background())
+}
+
+// ListLocalConversationsContext is the context-aware variant of ListLocalConversations.
+func (e *Engine) ListLocalConversationsContext(ctx context.Context) ([]ConvBrief, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.reportProgress(i18n.KeyProgressScanLocal)
+	localSummaries, allIDs, err := e.scanLocalConversations()
+	if err != nil {
+		return nil, err
+	}
+	projNames := projects.LocalProjectNames(filepath.Join(e.Cfg.ConfigDir, "projects"))
+
+	out := make([]ConvBrief, 0, len(allIDs))
+	for _, cid := range allIDs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		sum := localSummaries[cid]
+		title := ""
+		lastMod := ""
+		var steps int64
+		projID := ""
+		if sum != nil {
+			title = sum.Title
+			lastMod = sum.LastModifiedTime
+			steps = sum.StepCount
+			projID = sum.ProjectID
+		}
+		if annTitle := extractAnnotationTitle(filepath.Join(e.Cfg.AntigravityDir, "annotations", cid+".pbtxt")); annTitle != "" {
+			title = annTitle
+		}
+		out = append(out, ConvBrief{
+			ID:               cid,
+			Title:            title,
+			LastModifiedTime: lastMod,
+			StepCount:        steps,
+			ProjectID:        projID,
+			ProjectName:      resolveProjectDisplayName(sum, projNames),
+		})
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		ti, ei := store.ParseTimestamp(out[i].LastModifiedTime)
+		tj, ej := store.ParseTimestamp(out[j].LastModifiedTime)
+		switch {
+		case ei == nil && ej == nil && !ti.Equal(tj):
+			return ti.After(tj)
+		case ei == nil && ej != nil:
+			return true
+		case ei != nil && ej == nil:
+			return false
+		case out[i].LastModifiedTime != out[j].LastModifiedTime:
+			return out[i].LastModifiedTime > out[j].LastModifiedTime
+		default:
+			return out[i].ID < out[j].ID
+		}
+	})
+	return out, nil
 }
 
 func resolveUUIDFilter(filter string, allIDs []string, tr *i18n.Translator) ([]string, error) {

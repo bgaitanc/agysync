@@ -1,7 +1,9 @@
 package syncer
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -9,7 +11,6 @@ import (
 	"time"
 
 	"github.com/bgaitanc/agysync/internal/customizations"
-	"github.com/bgaitanc/agysync/internal/gitrepo"
 	"github.com/bgaitanc/agysync/internal/i18n"
 	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/markdown"
@@ -19,37 +20,47 @@ import (
 	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
+// ExportMarkdownOptions configures standalone Markdown export.
+type ExportMarkdownOptions struct {
+	OutDir          string   `json:"out_dir"`
+	OnlyUUID        string   `json:"only_uuid,omitempty"`
+	OnlyUUIDs       []string `json:"only_uuids,omitempty"`
+	IncludeThinking bool     `json:"include_thinking,omitempty"`
+	NoIgnore        bool     `json:"no_ignore,omitempty"`
+}
+
 // PushOptions configures an export + Git push run.
 type PushOptions struct {
-	OnlyUUID        string
-	Pretend         bool
-	NoGitPush       bool
-	IncludeThinking bool
-	Force           bool
-	Prune           bool
-	PruneIgnored    bool
-	NoIgnore        bool
-	CommitMessage   string
-	SkipGit         bool
+	OnlyUUID        string   `json:"only_uuid,omitempty"`
+	OnlyUUIDs       []string `json:"only_uuids,omitempty"`
+	Pretend         bool     `json:"pretend,omitempty"`
+	NoGitPush       bool     `json:"no_git_push,omitempty"`
+	IncludeThinking bool     `json:"include_thinking,omitempty"`
+	Force           bool     `json:"force,omitempty"`
+	Prune           bool     `json:"prune,omitempty"`
+	PruneIgnored    bool     `json:"prune_ignored,omitempty"`
+	NoIgnore        bool     `json:"no_ignore,omitempty"`
+	CommitMessage   string   `json:"commit_message,omitempty"`
+	SkipGit         bool     `json:"skip_git,omitempty"`
 }
 
 // PushReport summarizes the result of a Push operation.
 type PushReport struct {
-	TotalLocal                 int
-	Exported                   []string
-	SkippedUnchanged           []string
-	FilteredConversations      int
-	MarkdownPaths              []string
-	ProjectsExported           int
-	FilteredProjects           int
-	PrunedConversations        []string
-	PrunedProjects             []string
-	PrunedIgnoredConversations []string
-	PrunedIgnoredProjects      []string
-	Customizations             *customizations.PushResult
-	UnmappedURIs               []string
-	Committed                  bool
-	Pushed                     bool
+	TotalLocal                 int                        `json:"total_local"`
+	Exported                   []string                   `json:"exported,omitempty"`
+	SkippedUnchanged           []string                   `json:"skipped_unchanged,omitempty"`
+	FilteredConversations      int                        `json:"filtered_conversations"`
+	MarkdownPaths              []string                   `json:"markdown_paths,omitempty"`
+	ProjectsExported           int                        `json:"projects_exported"`
+	FilteredProjects           int                        `json:"filtered_projects"`
+	PrunedConversations        []string                   `json:"pruned_conversations,omitempty"`
+	PrunedProjects             []string                   `json:"pruned_projects,omitempty"`
+	PrunedIgnoredConversations []string                   `json:"pruned_ignored_conversations,omitempty"`
+	PrunedIgnoredProjects      []string                   `json:"pruned_ignored_projects,omitempty"`
+	Customizations             *customizations.PushResult `json:"customizations,omitempty"`
+	UnmappedURIs               []string                   `json:"unmapped_uris,omitempty"`
+	Committed                  bool                       `json:"committed"`
+	Pushed                     bool                       `json:"pushed"`
 }
 
 // PrunedTotal returns the total number of conversations, projects, skills, and customization files pruned.
@@ -85,13 +96,34 @@ type repoManifest struct {
 // ExportMarkdownOnly generates readable Markdown files from local conversations without touching
 // the sync repo or Git, honoring .agysyncignore rules.
 func (e *Engine) ExportMarkdownOnly(outDir, onlyUUID string, includeThinking bool) ([]string, error) {
-	return e.ExportMarkdownWithOptions(outDir, onlyUUID, includeThinking, false)
+	return e.ExportMarkdownContext(context.Background(), ExportMarkdownOptions{
+		OutDir:          outDir,
+		OnlyUUID:        onlyUUID,
+		IncludeThinking: includeThinking,
+	})
 }
 
 // ExportMarkdownWithOptions generates readable Markdown files from local conversations,
 // optionally bypassing .agysyncignore when noIgnore is true.
 func (e *Engine) ExportMarkdownWithOptions(outDir, onlyUUID string, includeThinking, noIgnore bool) ([]string, error) {
-	matcher, err := e.LoadIgnoreMatcher(noIgnore)
+	return e.ExportMarkdownContext(context.Background(), ExportMarkdownOptions{
+		OutDir:          outDir,
+		OnlyUUID:        onlyUUID,
+		IncludeThinking: includeThinking,
+		NoIgnore:        noIgnore,
+	})
+}
+
+// ExportMarkdownContext generates readable Markdown files from local conversations with context
+// cancellation and multi-UUID selection support.
+func (e *Engine) ExportMarkdownContext(ctx context.Context, opts ExportMarkdownOptions) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	matcher, err := e.LoadIgnoreMatcher(opts.NoIgnore)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +132,7 @@ func (e *Engine) ExportMarkdownWithOptions(outDir, onlyUUID string, includeThink
 	if err != nil {
 		return nil, err
 	}
-	targetIDs, err := resolveUUIDFilter(onlyUUID, allIDs, e.tr())
+	targetIDs, err := resolveUUIDFilters(opts.OnlyUUID, opts.OnlyUUIDs, allIDs, e.tr())
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +141,9 @@ func (e *Engine) ExportMarkdownWithOptions(outDir, onlyUUID string, includeThink
 
 	var written []string
 	for i, cid := range targetIDs {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
 		e.reportProgressStep(i+1, len(targetIDs), i18n.KeyProgressExportingMD)
 		sum := localSummaries[cid]
 		if matcher.MatchConversation(e.convTargetFromSummary(cid, sum), projIdx).Action != ignore.ActionInclude {
@@ -120,8 +155,8 @@ func (e *Engine) ExportMarkdownWithOptions(outDir, onlyUUID string, includeThink
 			OverrideTitle:   annTitle,
 			ProjectName:     resolveProjectDisplayName(sum, projNames),
 			BrainDir:        filepath.Join(e.Cfg.AntigravityDir, "brain", cid),
-			ArchiveRoot:     outDir,
-			IncludeThinking: includeThinking,
+			ArchiveRoot:     opts.OutDir,
+			IncludeThinking: opts.IncludeThinking,
 		})
 		if err != nil {
 			return written, fmt.Errorf("export markdown for %s: %w", cid, err)
@@ -134,19 +169,32 @@ func (e *Engine) ExportMarkdownWithOptions(outDir, onlyUUID string, includeThink
 // Push exports local conversations (in strictly read-only mode against ~/.gemini/), updates the
 // Markdown archive, and commits/pushes to the configured Git repository.
 func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
-	if (opts.Prune || opts.PruneIgnored) && strings.TrimSpace(opts.OnlyUUID) != "" {
+	return e.PushContext(context.Background(), opts)
+}
+
+// PushContext is the context-aware variant of Push.
+func (e *Engine) PushContext(ctx context.Context, opts PushOptions) (*PushReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	filteredOnly := hasUUIDFilter(opts.OnlyUUID, opts.OnlyUUIDs)
+	if (opts.Prune || opts.PruneIgnored) && filteredOnly {
 		return nil, fmt.Errorf("%s", e.tr().T(i18n.KeySyncPruneWithOnlyErr))
 	}
 
 	report := &PushReport{}
+	git := e.gitClient()
 
 	if !opts.Pretend && !opts.SkipGit {
 		e.reportProgress(i18n.KeyProgressGitPrepare)
-		if err := gitrepo.EnsureRepo(e.Cfg.RepoPath, e.Cfg.RemoteURL, e.Cfg.Branch); err != nil {
+		if err := git.EnsureRepo(ctx, e.Cfg.RepoPath, e.Cfg.RemoteURL, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
 		e.reportProgress(i18n.KeyProgressGitPull)
-		if err := gitrepo.PullRebase(e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
+		if err := git.PullRebase(ctx, e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
 	}
@@ -167,13 +215,16 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	}
 
 	e.reportProgress(i18n.KeyProgressScanLocal)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	localSummaries, allIDs, err := e.scanLocalConversations()
 	if err != nil {
 		return nil, err
 	}
 	report.TotalLocal = len(allIDs)
 
-	targetIDs, err := resolveUUIDFilter(opts.OnlyUUID, allIDs, e.tr())
+	targetIDs, err := resolveUUIDFilters(opts.OnlyUUID, opts.OnlyUUIDs, allIDs, e.tr())
 	if err != nil {
 		return nil, err
 	}
@@ -186,9 +237,19 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		MaxFileSizeBytes:   int64(e.Cfg.Sync.MaxFileSizeMB) * 1024 * 1024,
 		Translator:         e.tr(),
 	}
+	var brainErrOut io.Writer = e.Err
+	if e.OnWarning != nil {
+		brainOpts.OnWarning = func(code, message, p string) {
+			e.emitWarning(code, message, p)
+		}
+		brainErrOut = nil
+	}
 	toPortableTransform := protofix.MakeTransform(e.Mapper, false, nil)
 
 	for i, cid := range targetIDs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		e.reportProgressStep(i+1, len(targetIDs), i18n.KeyProgressPushExporting)
 		localSum := localSummaries[cid]
 
@@ -289,7 +350,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 			filepath.Join(e.Cfg.AntigravityDir, "brain", cid),
 			filepath.Join(convRepoDir, "brain"),
 			brainOpts,
-			e.Err,
+			brainErrOut,
 		); err != nil {
 			return nil, fmt.Errorf("sync brain %s: %w", cid, err)
 		}
@@ -310,8 +371,11 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		report.Exported = append(report.Exported, cid)
 	}
 
-	if (opts.Prune || opts.PruneIgnored) && strings.TrimSpace(opts.OnlyUUID) == "" {
+	if (opts.Prune || opts.PruneIgnored) && !filteredOnly {
 		e.reportProgress(i18n.KeyProgressPushPruning)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		repoMap, repoIDs, err := e.scanRepoConversations()
 		if err != nil {
 			return nil, err
@@ -377,9 +441,16 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 		}
 	}
 
-	if strings.TrimSpace(opts.OnlyUUID) == "" {
+	if !filteredOnly {
 		e.reportProgress(i18n.KeyProgressPushCustomizations)
-		custRes, err := customizations.Push(e.customizationOptions(false, opts.Prune, opts.PruneIgnored, opts.Force, matcher, workTombs), opts.Pretend, e.Err)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var custErrOut io.Writer = e.Err
+		if e.OnWarning != nil {
+			custErrOut = nil
+		}
+		custRes, err := customizations.Push(e.customizationOptions(false, opts.Prune, opts.PruneIgnored, opts.Force, matcher, workTombs), opts.Pretend, custErrOut)
 		if err != nil {
 			return nil, fmt.Errorf("export customizations: %w", err)
 		}
@@ -387,6 +458,9 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 	}
 
 	e.reportProgress(i18n.KeyProgressPushProjects)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	projRes, err := projects.ExportProjectsWithOptions(
 		filepath.Join(e.Cfg.ConfigDir, "projects"),
 		filepath.Join(e.Cfg.RepoPath, "projects"),
@@ -434,7 +508,7 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 				pruned := report.PrunedTotal()
 				ignoreOnly := false
 				if len(report.Exported) == 0 && report.ProjectsExported == 0 && !custChanged && pruned == 0 && prunedIgnored == 0 {
-					if por, pErr := gitrepo.StatusPorcelain(e.Cfg.RepoPath); pErr == nil && strings.Contains(por, ignore.FileName) {
+					if por, pErr := git.StatusPorcelain(ctx, e.Cfg.RepoPath); pErr == nil && strings.Contains(por, ignore.FileName) {
 						ignoreOnly = true
 					}
 				}
@@ -452,14 +526,14 @@ func (e *Engine) Push(opts PushOptions) (*PushReport, error) {
 				}
 			}
 			e.reportProgress(i18n.KeyProgressGitCommit)
-			committed, err := gitrepo.StageAndCommit(e.Cfg.RepoPath, e.Cfg.Branch, msg)
+			committed, err := git.StageAndCommit(ctx, e.Cfg.RepoPath, e.Cfg.Branch, msg)
 			if err != nil {
 				return nil, err
 			}
 			report.Committed = committed
-			if !opts.NoGitPush && gitrepo.HasRemote(e.Cfg.RepoPath, "origin") {
+			if !opts.NoGitPush && git.HasRemote(ctx, e.Cfg.RepoPath, "origin") {
 				e.reportProgress(i18n.KeyProgressGitPush)
-				if err := gitrepo.PushBranch(e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
+				if err := git.PushBranch(ctx, e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
 					return nil, err
 				}
 				report.Pushed = true

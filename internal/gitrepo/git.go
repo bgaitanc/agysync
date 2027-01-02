@@ -2,6 +2,7 @@ package gitrepo
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -25,9 +26,42 @@ const gitAttributesContent = `*.db binary
 .agysyncignore text eol=lf
 `
 
+// Client abstracts Git operations with context cancellation support.
+type Client interface {
+	CheckGitInstalled(ctx context.Context) (string, error)
+	EnsureRepo(ctx context.Context, repoPath, remoteURL, branch string) error
+	HasRemote(ctx context.Context, repoPath, remoteName string) bool
+	RemoteURL(ctx context.Context, repoPath, remoteName string) (string, error)
+	HasRemoteBranch(ctx context.Context, repoPath, remoteName, branch string) (bool, error)
+	PullRebase(ctx context.Context, repoPath, branch string) error
+	StageAndCommit(ctx context.Context, repoPath, branch, message string) (bool, error)
+	PushBranch(ctx context.Context, repoPath, branch string) error
+	CommitAndPush(ctx context.Context, repoPath, branch, message string, doPush bool) (bool, error)
+	CheckRemoteAccess(ctx context.Context, repoPath string) error
+	StatusPorcelain(ctx context.Context, repoPath string) (string, error)
+}
+
+// CLIClient executes Git commands via the system git binary.
+type CLIClient struct {
+	NonInteractive bool
+}
+
+// NewCLIClient constructs a CLIClient. When nonInteractive is true, GIT_TERMINAL_PROMPT=0
+// is injected so Git fails fast instead of blocking on terminal prompts.
+func NewCLIClient(nonInteractive bool) *CLIClient {
+	return &CLIClient{NonInteractive: nonInteractive}
+}
+
+var defaultClient = NewCLIClient(false)
+
 // CheckGitInstalled verifies git is available in PATH and returns its version string.
 func CheckGitInstalled() (string, error) {
-	cmd := exec.Command("git", "--version")
+	return defaultClient.CheckGitInstalled(context.Background())
+}
+
+// CheckGitInstalled verifies git is available in PATH and returns its version string.
+func (c *CLIClient) CheckGitInstalled(ctx context.Context) (string, error) {
+	cmd := c.commandContext(ctx, "", "--version")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git not available: %w (%s)", err, strings.TrimSpace(string(out)))
@@ -38,6 +72,12 @@ func CheckGitInstalled() (string, error) {
 // EnsureRepo makes sure repoPath is an initialized Git repository on branch, cloning from
 // remoteURL if repoPath does not exist yet and remoteURL is provided.
 func EnsureRepo(repoPath, remoteURL, branch string) error {
+	return defaultClient.EnsureRepo(context.Background(), repoPath, remoteURL, branch)
+}
+
+// EnsureRepo makes sure repoPath is an initialized Git repository on branch, cloning from
+// remoteURL if repoPath does not exist yet and remoteURL is provided.
+func (c *CLIClient) EnsureRepo(ctx context.Context, repoPath, remoteURL, branch string) error {
 	if strings.TrimSpace(branch) == "" {
 		branch = "main"
 	}
@@ -47,15 +87,15 @@ func EnsureRepo(repoPath, remoteURL, branch string) error {
 			if err := os.MkdirAll(filepath.Dir(repoPath), 0o755); err != nil {
 				return fmt.Errorf("create parent dir for repo: %w", err)
 			}
-			if _, err := runGit("", "clone", remoteURL, repoPath); err != nil {
+			if _, err := c.runGit(ctx, "", "clone", remoteURL, repoPath); err != nil {
 				return fmt.Errorf("git clone %q: %w", remoteURL, err)
 			}
 		} else {
 			if err := os.MkdirAll(repoPath, 0o755); err != nil {
 				return fmt.Errorf("create repo dir %q: %w", repoPath, err)
 			}
-			if _, err := runGit(repoPath, "init", "-b", branch); err != nil {
-				if _, err2 := runGit(repoPath, "init"); err2 != nil {
+			if _, err := c.runGit(ctx, repoPath, "init", "-b", branch); err != nil {
+				if _, err2 := c.runGit(ctx, repoPath, "init"); err2 != nil {
 					return fmt.Errorf("git init %q: %w", repoPath, err2)
 				}
 			}
@@ -63,14 +103,17 @@ func EnsureRepo(repoPath, remoteURL, branch string) error {
 	}
 
 	// Ensure an unborn repository (or freshly cloned empty repo) is on the configured branch.
-	if _, err := runGit(repoPath, "rev-parse", "--verify", "HEAD"); err != nil {
-		hasBranch, bErr := HasRemoteBranch(repoPath, "origin", branch)
+	if _, err := c.runGit(ctx, repoPath, "rev-parse", "--verify", "HEAD"); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		hasBranch, bErr := c.HasRemoteBranch(ctx, repoPath, "origin", branch)
 		if bErr == nil && hasBranch {
-			if _, err := runGit(repoPath, "checkout", "-B", branch, "origin/"+branch); err != nil {
+			if _, err := c.runGit(ctx, repoPath, "checkout", "-B", branch, "origin/"+branch); err != nil {
 				return fmt.Errorf("git checkout -B %s origin/%s: %w", branch, branch, err)
 			}
 		} else {
-			if _, err := runGit(repoPath, "checkout", "-B", branch); err != nil {
+			if _, err := c.runGit(ctx, repoPath, "checkout", "-B", branch); err != nil {
 				return fmt.Errorf("git checkout -B %s: %w", branch, err)
 			}
 		}
@@ -89,13 +132,23 @@ func ensureGitAttributes(repoPath string) error {
 
 // HasRemote reports whether remoteName (e.g. "origin") is configured in repoPath.
 func HasRemote(repoPath, remoteName string) bool {
-	_, err := runGit(repoPath, "remote", "get-url", remoteName)
+	return defaultClient.HasRemote(context.Background(), repoPath, remoteName)
+}
+
+// HasRemote reports whether remoteName (e.g. "origin") is configured in repoPath.
+func (c *CLIClient) HasRemote(ctx context.Context, repoPath, remoteName string) bool {
+	_, err := c.runGit(ctx, repoPath, "remote", "get-url", remoteName)
 	return err == nil
 }
 
 // RemoteURL returns the configured URL for remoteName (e.g. "origin") in repoPath.
 func RemoteURL(repoPath, remoteName string) (string, error) {
-	out, err := runGit(repoPath, "remote", "get-url", remoteName)
+	return defaultClient.RemoteURL(context.Background(), repoPath, remoteName)
+}
+
+// RemoteURL returns the configured URL for remoteName (e.g. "origin") in repoPath.
+func (c *CLIClient) RemoteURL(ctx context.Context, repoPath, remoteName string) (string, error) {
+	out, err := c.runGit(ctx, repoPath, "remote", "get-url", remoteName)
 	if err != nil {
 		return "", err
 	}
@@ -104,7 +157,12 @@ func RemoteURL(repoPath, remoteName string) (string, error) {
 
 // HasRemoteBranch checks whether origin/<branch> already has commits on the remote.
 func HasRemoteBranch(repoPath, remoteName, branch string) (bool, error) {
-	out, err := runGit(repoPath, "ls-remote", "--heads", remoteName, branch)
+	return defaultClient.HasRemoteBranch(context.Background(), repoPath, remoteName, branch)
+}
+
+// HasRemoteBranch checks whether origin/<branch> already has commits on the remote.
+func (c *CLIClient) HasRemoteBranch(ctx context.Context, repoPath, remoteName, branch string) (bool, error) {
+	out, err := c.runGit(ctx, repoPath, "ls-remote", "--heads", remoteName, branch)
 	if err != nil {
 		return false, err
 	}
@@ -113,13 +171,21 @@ func HasRemoteBranch(repoPath, remoteName, branch string) (bool, error) {
 
 // PullRebase fetches and rebases branch from origin if origin exists and has branch commits.
 func PullRebase(repoPath, branch string) error {
+	return defaultClient.PullRebase(context.Background(), repoPath, branch)
+}
+
+// PullRebase fetches and rebases branch from origin if origin exists and has branch commits.
+func (c *CLIClient) PullRebase(ctx context.Context, repoPath, branch string) error {
 	if strings.TrimSpace(branch) == "" {
 		branch = "main"
 	}
-	if !HasRemote(repoPath, "origin") {
+	if !c.HasRemote(ctx, repoPath, "origin") {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return nil
 	}
-	hasBranch, err := HasRemoteBranch(repoPath, "origin", branch)
+	hasBranch, err := c.HasRemoteBranch(ctx, repoPath, "origin", branch)
 	if err != nil {
 		return fmt.Errorf("check remote branch %s: %w", branch, err)
 	}
@@ -127,27 +193,35 @@ func PullRebase(repoPath, branch string) error {
 		// Newly created empty GitHub repository: nothing to pull yet.
 		return nil
 	}
-	if _, err := runGit(repoPath, "rev-parse", "--verify", "HEAD"); err != nil {
-		if _, err := runGit(repoPath, "fetch", "origin", branch); err != nil {
+	if _, err := c.runGit(ctx, repoPath, "rev-parse", "--verify", "HEAD"); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, err := c.runGit(ctx, repoPath, "fetch", "origin", branch); err != nil {
 			return fmt.Errorf("git fetch origin %s: %w", branch, err)
 		}
-		if _, err := runGit(repoPath, "checkout", "-B", branch, "origin/"+branch); err != nil {
+		if _, err := c.runGit(ctx, repoPath, "checkout", "-B", branch, "origin/"+branch); err != nil {
 			return fmt.Errorf("git checkout -B %s origin/%s: %w", branch, branch, err)
 		}
 		return nil
 	}
-	if _, err := runGit(repoPath, "pull", "--rebase", "--autostash", "origin", branch); err != nil {
+	if _, err := c.runGit(ctx, repoPath, "pull", "--rebase", "--autostash", "origin", branch); err != nil {
 		return fmt.Errorf("git pull --rebase origin %s: %w", branch, err)
 	}
 	return nil
 }
 
 // StageAndCommit stages all changes in repoPath and creates a commit when there are changes.
-func StageAndCommit(repoPath, _, message string) (bool, error) {
-	if _, err := runGit(repoPath, "add", "-A"); err != nil {
+func StageAndCommit(repoPath, branch, message string) (bool, error) {
+	return defaultClient.StageAndCommit(context.Background(), repoPath, branch, message)
+}
+
+// StageAndCommit stages all changes in repoPath and creates a commit when there are changes.
+func (c *CLIClient) StageAndCommit(ctx context.Context, repoPath, _, message string) (bool, error) {
+	if _, err := c.runGit(ctx, repoPath, "add", "-A"); err != nil {
 		return false, fmt.Errorf("git add: %w", err)
 	}
-	st, err := runGit(repoPath, "status", "--porcelain")
+	st, err := c.runGit(ctx, repoPath, "status", "--porcelain")
 	if err != nil {
 		return false, fmt.Errorf("git status: %w", err)
 	}
@@ -157,7 +231,7 @@ func StageAndCommit(repoPath, _, message string) (bool, error) {
 	if strings.TrimSpace(message) == "" {
 		message = "agysync: sync conversations"
 	}
-	if _, err := runGit(repoPath, "commit", "-m", message); err != nil {
+	if _, err := c.runGit(ctx, repoPath, "commit", "-m", message); err != nil {
 		return false, fmt.Errorf("%w (check git config user.name and user.email): %w", ErrGitCommitFailed, err)
 	}
 	return true, nil
@@ -165,13 +239,21 @@ func StageAndCommit(repoPath, _, message string) (bool, error) {
 
 // PushBranch pushes branch to the origin remote when configured.
 func PushBranch(repoPath, branch string) error {
+	return defaultClient.PushBranch(context.Background(), repoPath, branch)
+}
+
+// PushBranch pushes branch to the origin remote when configured.
+func (c *CLIClient) PushBranch(ctx context.Context, repoPath, branch string) error {
 	if strings.TrimSpace(branch) == "" {
 		branch = "main"
 	}
-	if !HasRemote(repoPath, "origin") {
+	if !c.HasRemote(ctx, repoPath, "origin") {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return nil
 	}
-	if _, err := runGit(repoPath, "push", "-u", "origin", branch); err != nil {
+	if _, err := c.runGit(ctx, repoPath, "push", "-u", "origin", branch); err != nil {
 		return fmt.Errorf("git push origin %s: %w", branch, err)
 	}
 	return nil
@@ -180,12 +262,18 @@ func PushBranch(repoPath, branch string) error {
 // CommitAndPush stages all changes in repoPath, commits if there are staged changes,
 // and optionally pushes to origin/<branch>.
 func CommitAndPush(repoPath, branch, message string, doPush bool) (bool, error) {
-	committed, err := StageAndCommit(repoPath, branch, message)
+	return defaultClient.CommitAndPush(context.Background(), repoPath, branch, message, doPush)
+}
+
+// CommitAndPush stages all changes in repoPath, commits if there are staged changes,
+// and optionally pushes to origin/<branch>.
+func (c *CLIClient) CommitAndPush(ctx context.Context, repoPath, branch, message string, doPush bool) (bool, error) {
+	committed, err := c.StageAndCommit(ctx, repoPath, branch, message)
 	if err != nil {
 		return false, err
 	}
 	if doPush {
-		if err := PushBranch(repoPath, branch); err != nil {
+		if err := c.PushBranch(ctx, repoPath, branch); err != nil {
 			return committed, err
 		}
 	}
@@ -194,27 +282,70 @@ func CommitAndPush(repoPath, branch, message string, doPush bool) (bool, error) 
 
 // CheckRemoteAccess verifies remote connectivity using git ls-remote.
 func CheckRemoteAccess(repoPath string) error {
-	if !HasRemote(repoPath, "origin") {
+	return defaultClient.CheckRemoteAccess(context.Background(), repoPath)
+}
+
+// CheckRemoteAccess verifies remote connectivity using git ls-remote.
+func (c *CLIClient) CheckRemoteAccess(ctx context.Context, repoPath string) error {
+	if !c.HasRemote(ctx, repoPath, "origin") {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("%w in %s", ErrNoOriginRemote, repoPath)
 	}
-	_, err := runGit(repoPath, "ls-remote", "--heads", "origin")
+	_, err := c.runGit(ctx, repoPath, "ls-remote", "--heads", "origin")
 	return err
 }
 
 // StatusPorcelain returns git status --porcelain output for repoPath.
 func StatusPorcelain(repoPath string) (string, error) {
-	return runGit(repoPath, "status", "--porcelain")
+	return defaultClient.StatusPorcelain(context.Background(), repoPath)
 }
 
-func runGit(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+// StatusPorcelain returns git status --porcelain output for repoPath.
+func (c *CLIClient) StatusPorcelain(ctx context.Context, repoPath string) (string, error) {
+	return c.runGit(ctx, repoPath, "status", "--porcelain")
+}
+
+func (c *CLIClient) commandContext(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
+	if c != nil && c.NonInteractive {
+		cmd.Env = withEnvVar(os.Environ(), "GIT_TERMINAL_PROMPT", "0")
+	}
+	return cmd
+}
+
+func withEnvVar(base []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, prefix+value)
+}
+
+func runGit(dir string, args ...string) (string, error) {
+	return defaultClient.runGit(context.Background(), dir, args...)
+}
+
+func (c *CLIClient) runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := c.commandContext(ctx, dir, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())

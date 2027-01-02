@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,37 +15,48 @@ import (
 
 // CheckIgnoreOptions configures an ignore-rule diagnostic pass.
 type CheckIgnoreOptions struct {
-	EnvOverride *ignore.Env
-	IncludeAll  bool
-	Filters     []string
+	EnvOverride *ignore.Env `json:"env_override,omitempty"`
+	IncludeAll  bool        `json:"include_all,omitempty"`
+	Filters     []string    `json:"filters,omitempty"`
 }
 
 // CheckIgnoreItem reports the resolved .agysyncignore decision for one item.
 type CheckIgnoreItem struct {
-	Kind          string
-	ID            string
-	Name          string
-	Action        ignore.Action
-	Rule          *ignore.Rule
-	InheritedFrom string
-	InLocal       bool
-	InRepo        bool
+	Kind          string        `json:"kind"`
+	ID            string        `json:"id"`
+	Name          string        `json:"name"`
+	Action        ignore.Action `json:"action"`
+	Rule          *ignore.Rule  `json:"rule,omitempty"`
+	InheritedFrom string        `json:"inherited_from,omitempty"`
+	InLocal       bool          `json:"in_local"`
+	InRepo        bool          `json:"in_repo"`
 }
 
 // CheckIgnoreReport summarizes .agysyncignore evaluation across projects, conversations, skills, and files.
 type CheckIgnoreReport struct {
-	Env                ignore.Env
-	RepoIgnorePath     string
-	RepoIgnoreExists   bool
-	LocalIgnorePath    string
-	LocalIgnoreExists  bool
-	RuleCount          int
-	Items              []CheckIgnoreItem
-	StaleIgnoredInRepo int
+	Env                ignore.Env        `json:"env"`
+	RepoIgnorePath     string            `json:"repo_ignore_path"`
+	RepoIgnoreExists   bool              `json:"repo_ignore_exists"`
+	LocalIgnorePath    string            `json:"local_ignore_path"`
+	LocalIgnoreExists  bool              `json:"local_ignore_exists"`
+	RuleCount          int               `json:"rule_count"`
+	Items              []CheckIgnoreItem `json:"items,omitempty"`
+	StaleIgnoredInRepo int               `json:"stale_ignored_in_repo"`
 }
 
 // CheckIgnore evaluates .agysyncignore rules against local and repo items under the active or simulated Env.
 func (e *Engine) CheckIgnore(opts CheckIgnoreOptions) (*CheckIgnoreReport, error) {
+	return e.CheckIgnoreContext(context.Background(), opts)
+}
+
+// CheckIgnoreContext is the context-aware variant of CheckIgnore.
+func (e *Engine) CheckIgnoreContext(ctx context.Context, opts CheckIgnoreOptions) (*CheckIgnoreReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	env := e.EffectiveEnv()
 	if opts.EnvOverride != nil {
 		env = *opts.EnvOverride

@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/bgaitanc/agysync/internal/customizations"
-	"github.com/bgaitanc/agysync/internal/gitrepo"
 	"github.com/bgaitanc/agysync/internal/i18n"
 	"github.com/bgaitanc/agysync/internal/ignore"
 	"github.com/bgaitanc/agysync/internal/projects"
@@ -32,15 +32,16 @@ func (e *AntigravityRunningError) Unwrap() error { return ErrAntigravityRunning 
 
 // PullOptions configures an import from the data repository into local Antigravity dirs.
 type PullOptions struct {
-	OnlyUUID        string
-	Pretend         bool
-	NoBackup        bool
-	ForceOverwrite  bool
-	RefreshHubCache bool
-	Prune           bool
-	PruneIgnored    bool
-	NoIgnore        bool
-	SkipGit         bool
+	OnlyUUID        string   `json:"only_uuid,omitempty"`
+	OnlyUUIDs       []string `json:"only_uuids,omitempty"`
+	Pretend         bool     `json:"pretend,omitempty"`
+	NoBackup        bool     `json:"no_backup,omitempty"`
+	ForceOverwrite  bool     `json:"force_overwrite,omitempty"`
+	RefreshHubCache bool     `json:"refresh_hub_cache,omitempty"`
+	Prune           bool     `json:"prune,omitempty"`
+	PruneIgnored    bool     `json:"prune_ignored,omitempty"`
+	NoIgnore        bool     `json:"no_ignore,omitempty"`
+	SkipGit         bool     `json:"skip_git,omitempty"`
 }
 
 // PullActionKind classifies the planned/applied action for one conversation.
@@ -57,26 +58,26 @@ const (
 
 // PullConvAction describes the action taken (or planned in --pretend) for a conversation.
 type PullConvAction struct {
-	ConversationID string
-	Title          string
-	Action         PullActionKind
-	Reason         string
+	ConversationID string         `json:"conversation_id"`
+	Title          string         `json:"title"`
+	Action         PullActionKind `json:"action"`
+	Reason         string         `json:"reason"`
 }
 
 // PullReport summarizes a Pull operation.
 type PullReport struct {
-	Actions            []PullConvAction
-	ProjectPlan        *projects.ProjectMergePlan
-	Customizations     *customizations.PullResult
-	BackupPath         string
-	ImportedCount      int
-	UpdatedCount       int
-	PrunedCount        int
-	PrunedIgnoredCount int
-	FilteredCount      int
-	SkippedCount       int
-	HubCacheRefreshed  bool
-	UnmappedURIs       []string
+	Actions            []PullConvAction           `json:"actions,omitempty"`
+	ProjectPlan        *projects.ProjectMergePlan `json:"project_plan,omitempty"`
+	Customizations     *customizations.PullResult `json:"customizations,omitempty"`
+	BackupPath         string                     `json:"backup_path,omitempty"`
+	ImportedCount      int                        `json:"imported_count"`
+	UpdatedCount       int                        `json:"updated_count"`
+	PrunedCount        int                        `json:"pruned_count"`
+	PrunedIgnoredCount int                        `json:"pruned_ignored_count"`
+	FilteredCount      int                        `json:"filtered_count"`
+	SkippedCount       int                        `json:"skipped_count"`
+	HubCacheRefreshed  bool                       `json:"hub_cache_refreshed"`
+	UnmappedURIs       []string                   `json:"unmapped_uris,omitempty"`
 }
 
 type remoteConversation struct {
@@ -94,11 +95,24 @@ type remoteConversation struct {
 // Pull imports new or newer conversations from the sync repository into local Antigravity storage
 // in a strictly additive manner. It refuses to write if Antigravity appears to be running.
 func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
-	if (opts.Prune || opts.PruneIgnored) && strings.TrimSpace(opts.OnlyUUID) != "" {
+	return e.PullContext(context.Background(), opts)
+}
+
+// PullContext is the context-aware variant of Pull.
+func (e *Engine) PullContext(ctx context.Context, opts PullOptions) (*PullReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	filteredOnly := hasUUIDFilter(opts.OnlyUUID, opts.OnlyUUIDs)
+	if (opts.Prune || opts.PruneIgnored) && filteredOnly {
 		return nil, fmt.Errorf("%s", e.tr().T(i18n.KeySyncPruneWithOnlyErr))
 	}
 
 	report := &PullReport{}
+	git := e.gitClient()
 
 	if !opts.Pretend && e.RunningChecker != nil {
 		info, err := e.RunningChecker(e.Cfg.AntigravityDir)
@@ -114,11 +128,11 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 
 	if !opts.SkipGit {
 		e.reportProgress(i18n.KeyProgressGitPrepare)
-		if err := gitrepo.EnsureRepo(e.Cfg.RepoPath, e.Cfg.RemoteURL, e.Cfg.Branch); err != nil {
+		if err := git.EnsureRepo(ctx, e.Cfg.RepoPath, e.Cfg.RemoteURL, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
 		e.reportProgress(i18n.KeyProgressGitPull)
-		if err := gitrepo.PullRebase(e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
+		if err := git.PullRebase(ctx, e.Cfg.RepoPath, e.Cfg.Branch); err != nil {
 			return nil, err
 		}
 	}
@@ -135,11 +149,14 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	}
 
 	e.reportProgress(i18n.KeyProgressScanRepo)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	remoteMap, allRemoteIDs, err := e.scanRepoConversations()
 	if err != nil {
 		return nil, err
 	}
-	targetIDs, err := resolveUUIDFilter(opts.OnlyUUID, allRemoteIDs, e.tr())
+	targetIDs, err := resolveUUIDFilters(opts.OnlyUUID, opts.OnlyUUIDs, allRemoteIDs, e.tr())
 	if err != nil {
 		return nil, err
 	}
@@ -170,6 +187,9 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	var updateUUIDs []string
 
 	for _, cid := range targetIDs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		rc := remoteMap[cid]
 		if matcher.MatchConversation(e.convTargetFromSummary(cid, rc.summary), projIdx).Action != ignore.ActionInclude {
 			report.FilteredCount++
@@ -302,7 +322,7 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 
 	var custNeedsWrite bool
 	custOpts := e.customizationOptions(opts.ForceOverwrite, opts.Prune, opts.PruneIgnored, false, matcher, tombs)
-	if opts.OnlyUUID == "" {
+	if !filteredOnly {
 		custPlan, err := customizations.Pull(custOpts, true)
 		if err != nil {
 			return nil, fmt.Errorf("plan customizations pull: %w", err)
@@ -324,6 +344,9 @@ func (e *Engine) Pull(opts PullOptions) (*PullReport, error) {
 	}
 
 	// Create automatic pre-sync backup before writing anything to ~/.gemini/.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	backupTargets := append([]string(nil), updateUUIDs...)
 	backupTargets = append(backupTargets, pruneUUIDs...)
 	backupTargets = append(backupTargets, pruneIgnoredUUIDs...)

@@ -10,13 +10,12 @@ import (
 	"unicode"
 
 	"github.com/bgaitanc/agysync/internal/i18n"
-	"github.com/bgaitanc/agysync/internal/ui"
 )
 
 // Entry represents a flattened dot-notation configuration key and its formatted value.
 type Entry struct {
-	Key   string
-	Value string
+	Key   string `json:"key"`
+	Value string `json:"value"`
 }
 
 var (
@@ -44,6 +43,20 @@ func parseRootKey(key string) (name string, isRoot bool, err error) {
 		return name, true, nil
 	}
 	return "", false, nil
+}
+
+// NormalizeColorMode validates and normalizes a CLI color mode string (auto, always, never, y, n).
+func NormalizeColorMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto":
+		return "auto", true
+	case "always", "y":
+		return "always", true
+	case "never", "n":
+		return "never", true
+	default:
+		return "", false
+	}
 }
 
 func parseConfigBool(raw string) (bool, bool) {
@@ -224,12 +237,12 @@ func SetValue(cfg *Config, key, rawVal string) (string, error) {
 		return string(loc), nil
 
 	case "color":
-		mode, ok := ui.NormalizeMode(val)
+		mode, ok := NormalizeColorMode(val)
 		if !ok {
 			return "", fmt.Errorf("%w: supported: auto, always, never", ErrInvalidValue)
 		}
-		cfg.Color = string(mode)
-		return string(mode), nil
+		cfg.Color = mode
+		return mode, nil
 
 	case "sync.include_step_outputs",
 		"sync.include_thinking_in_md",

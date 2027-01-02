@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"context"
 	"path/filepath"
 	"sort"
 
@@ -13,45 +14,47 @@ import (
 	"github.com/bgaitanc/agysync/internal/tombstones"
 )
 
-// ConvBrief summarizes one conversation for status reporting.
+// ConvBrief summarizes one conversation for status reporting and UI listings.
 type ConvBrief struct {
-	ID               string
-	Title            string
-	LastModifiedTime string
-	StepCount        int64
+	ID               string `json:"id"`
+	Title            string `json:"title"`
+	LastModifiedTime string `json:"last_modified_time"`
+	StepCount        int64  `json:"step_count"`
+	ProjectID        string `json:"project_id,omitempty"`
+	ProjectName      string `json:"project_name,omitempty"`
 }
 
 // StatusOptions configures a read-only status inspection.
 type StatusOptions struct {
-	NoIgnore bool
+	NoIgnore bool `json:"no_ignore,omitempty"`
 }
 
 // StatusReport summarizes local vs repository synchronization state without mutating disk.
 type StatusReport struct {
-	Running              *safety.RunningProcessInfo
-	RepoExists           bool
-	RepoIgnoreExists     bool
-	LocalIgnoreExists    bool
-	LocalCount           int
-	RepoCount            int
-	OnlyLocal            []ConvBrief
-	OnlyRepo             []ConvBrief
-	RepoNewer            []ConvBrief
-	LocalNewer           []ConvBrief
-	SyncedCount          int
-	FilteredConvs        int
-	FilteredProjects     int
-	FilteredSkills       int
-	FilteredFiles        int
-	StaleIgnoredConvs    int
-	StaleIgnoredProjects int
-	StaleIgnoredCust     int
-	PendingPruneConvs    int
-	PendingPruneProjects int
-	PendingPruneSkills   int
-	PendingPruneFiles    int
-	Customizations       *customizations.StatusResult
-	UnmappedURIs         []string
+	Running              *safety.RunningProcessInfo   `json:"running,omitempty"`
+	RepoExists           bool                         `json:"repo_exists"`
+	RepoIgnoreExists     bool                         `json:"repo_ignore_exists"`
+	LocalIgnoreExists    bool                         `json:"local_ignore_exists"`
+	LocalCount           int                          `json:"local_count"`
+	RepoCount            int                          `json:"repo_count"`
+	OnlyLocal            []ConvBrief                  `json:"only_local,omitempty"`
+	OnlyRepo             []ConvBrief                  `json:"only_repo,omitempty"`
+	RepoNewer            []ConvBrief                  `json:"repo_newer,omitempty"`
+	LocalNewer           []ConvBrief                  `json:"local_newer,omitempty"`
+	SyncedCount          int                          `json:"synced_count"`
+	FilteredConvs        int                          `json:"filtered_convs"`
+	FilteredProjects     int                          `json:"filtered_projects"`
+	FilteredSkills       int                          `json:"filtered_skills"`
+	FilteredFiles        int                          `json:"filtered_files"`
+	StaleIgnoredConvs    int                          `json:"stale_ignored_convs"`
+	StaleIgnoredProjects int                          `json:"stale_ignored_projects"`
+	StaleIgnoredCust     int                          `json:"stale_ignored_cust"`
+	PendingPruneConvs    int                          `json:"pending_prune_convs"`
+	PendingPruneProjects int                          `json:"pending_prune_projects"`
+	PendingPruneSkills   int                          `json:"pending_prune_skills"`
+	PendingPruneFiles    int                          `json:"pending_prune_files"`
+	Customizations       *customizations.StatusResult `json:"customizations,omitempty"`
+	UnmappedURIs         []string                     `json:"unmapped_uris,omitempty"`
 }
 
 // StaleIgnoredTotal returns the total count of [ignore] items that still have snapshots in the repo.
@@ -64,11 +67,22 @@ func (r *StatusReport) StaleIgnoredTotal() int {
 
 // Status inspects local Antigravity state and the local clone of the data repository.
 func (e *Engine) Status() (*StatusReport, error) {
-	return e.StatusWithOptions(StatusOptions{})
+	return e.StatusContext(context.Background(), StatusOptions{})
 }
 
 // StatusWithOptions inspects local Antigravity state and the local clone of the data repository.
 func (e *Engine) StatusWithOptions(opts StatusOptions) (*StatusReport, error) {
+	return e.StatusContext(context.Background(), opts)
+}
+
+// StatusContext is the context-aware variant of StatusWithOptions.
+func (e *Engine) StatusContext(ctx context.Context, opts StatusOptions) (*StatusReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	matcher, err := e.LoadIgnoreMatcher(opts.NoIgnore)
 	if err != nil {
 		return nil, err
@@ -88,11 +102,17 @@ func (e *Engine) StatusWithOptions(opts StatusOptions) (*StatusReport, error) {
 	}
 
 	e.reportProgress(i18n.KeyProgressScanLocal)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	localMap, localIDs, err := e.scanLocalConversations()
 	if err != nil {
 		return nil, err
 	}
 	e.reportProgress(i18n.KeyProgressScanRepo)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	remoteMap, remoteIDs, err := e.scanRepoConversations()
 	if err != nil {
 		return nil, err
@@ -132,6 +152,9 @@ func (e *Engine) StatusWithOptions(opts StatusOptions) (*StatusReport, error) {
 
 	seen := map[string]struct{}{}
 	for _, cid := range localIDs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		seen[cid] = struct{}{}
 		loc := localMap[cid]
 		if act := matcher.MatchConversation(e.convTargetFromSummary(cid, loc), projIdx).Action; act != ignore.ActionInclude {
@@ -249,6 +272,9 @@ func (e *Engine) StatusWithOptions(opts StatusOptions) (*StatusReport, error) {
 	sort.Slice(rep.OnlyLocal, func(i, j int) bool { return rep.OnlyLocal[i].ID < rep.OnlyLocal[j].ID })
 	sort.Slice(rep.OnlyRepo, func(i, j int) bool { return rep.OnlyRepo[i].ID < rep.OnlyRepo[j].ID })
 	e.reportProgress(i18n.KeyProgressStatusCustomizations)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if custStatus, err := customizations.Status(e.customizationOptions(false, false, false, false, matcher, tombs)); err == nil {
 		rep.Customizations = custStatus
 		rep.PendingPruneSkills = custStatus.PendingPruneSkills

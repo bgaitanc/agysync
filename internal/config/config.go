@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +12,8 @@ import (
 	"unicode"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/bgaitanc/agysync/internal/pathmap"
 )
 
 const (
@@ -32,14 +33,14 @@ func BoolPtr(b bool) *bool { return &b }
 
 // SyncOptions controls synchronization and archive behavior.
 type SyncOptions struct {
-	IncludeStepOutputs     bool  `yaml:"include_step_outputs"`
-	IncludeThinkingInMD    bool  `yaml:"include_thinking_in_md"`
-	MaxFileSizeMB          int   `yaml:"max_file_size_mb"`
-	KeepPreSyncBackups     int   `yaml:"keep_pre_sync_backups"`
-	IncludeGlobalRules     *bool `yaml:"include_global_rules,omitempty"`
-	IncludeGlobalSkills    *bool `yaml:"include_global_skills,omitempty"`
-	IncludePluginsManifest *bool `yaml:"include_plugins_manifest,omitempty"`
-	IncludeMCPConfig       *bool `yaml:"include_mcp_config,omitempty"`
+	IncludeStepOutputs     bool  `yaml:"include_step_outputs" json:"include_step_outputs"`
+	IncludeThinkingInMD    bool  `yaml:"include_thinking_in_md" json:"include_thinking_in_md"`
+	MaxFileSizeMB          int   `yaml:"max_file_size_mb" json:"max_file_size_mb"`
+	KeepPreSyncBackups     int   `yaml:"keep_pre_sync_backups" json:"keep_pre_sync_backups"`
+	IncludeGlobalRules     *bool `yaml:"include_global_rules,omitempty" json:"include_global_rules,omitempty"`
+	IncludeGlobalSkills    *bool `yaml:"include_global_skills,omitempty" json:"include_global_skills,omitempty"`
+	IncludePluginsManifest *bool `yaml:"include_plugins_manifest,omitempty" json:"include_plugins_manifest,omitempty"`
+	IncludeMCPConfig       *bool `yaml:"include_mcp_config,omitempty" json:"include_mcp_config,omitempty"`
 }
 
 // GlobalRulesEnabled reports whether global GEMINI.md/AGENTS.md sync is enabled (default true).
@@ -64,20 +65,20 @@ func (s SyncOptions) MCPConfigEnabled() bool {
 
 // Config holds the machine-local settings for agysync (never committed to the data repo).
 type Config struct {
-	MachineName    string            `yaml:"machine_name"`
-	Tags           []string          `yaml:"tags,omitempty"`
-	Language       string            `yaml:"language,omitempty"`
-	Color          string            `yaml:"color,omitempty"`
-	GeminiDir      string            `yaml:"gemini_dir,omitempty"`
-	AntigravityDir string            `yaml:"antigravity_dir"`
-	ConfigDir      string            `yaml:"config_dir"`
-	RepoPath       string            `yaml:"repo_path"`
-	RemoteURL      string            `yaml:"remote_url"`
-	Branch         string            `yaml:"branch"`
-	BackupDir      string            `yaml:"backup_dir"`
-	Roots          map[string]string `yaml:"roots"`
-	Sync           SyncOptions       `yaml:"sync"`
-	ConfigPath     string            `yaml:"-"`
+	MachineName    string            `yaml:"machine_name" json:"machine_name"`
+	Tags           []string          `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Language       string            `yaml:"language,omitempty" json:"language,omitempty"`
+	Color          string            `yaml:"color,omitempty" json:"color,omitempty"`
+	GeminiDir      string            `yaml:"gemini_dir,omitempty" json:"gemini_dir,omitempty"`
+	AntigravityDir string            `yaml:"antigravity_dir" json:"antigravity_dir"`
+	ConfigDir      string            `yaml:"config_dir" json:"config_dir"`
+	RepoPath       string            `yaml:"repo_path" json:"repo_path"`
+	RemoteURL      string            `yaml:"remote_url" json:"remote_url"`
+	Branch         string            `yaml:"branch" json:"branch"`
+	BackupDir      string            `yaml:"backup_dir" json:"backup_dir"`
+	Roots          map[string]string `yaml:"roots" json:"roots"`
+	Sync           SyncOptions       `yaml:"sync" json:"sync"`
+	ConfigPath     string            `yaml:"-" json:"config_path,omitempty"`
 }
 
 var tagNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
@@ -330,8 +331,6 @@ func Save(path string, cfg *Config) error {
 	return nil
 }
 
-var winDriveLeadingSlashRe = regexp.MustCompile(`^/[A-Za-z]:(?:/|$)`)
-
 // SuggestRoots inspects <configDir>/projects/*.json to propose portable root mappings
 // relative to homeDir (if homeDir is empty, os.UserHomeDir() is used).
 func SuggestRoots(configDir, homeDir string) (map[string]string, error) {
@@ -397,10 +396,11 @@ func SuggestRoots(configDir, homeDir string) (map[string]string, error) {
 			}
 		}
 		for _, uri := range uris {
-			p, ok := parseURIPath(uri)
+			p, _, ok := pathmap.ParseFileURI(uri)
 			if !ok {
 				continue
 			}
+			p = normalizeSlashPath(p)
 			rel, under := trimPathPrefix(p, homeNorm)
 			if !under || rel == "" {
 				continue
@@ -456,21 +456,6 @@ func normalizeSlashPath(p string) string {
 		p = strings.TrimRight(p, "/")
 	}
 	return p
-}
-
-func parseURIPath(uri string) (string, bool) {
-	if !strings.HasPrefix(strings.ToLower(uri), "file://") {
-		return "", false
-	}
-	u, err := url.Parse(uri)
-	if err != nil {
-		return "", false
-	}
-	p := strings.ReplaceAll(u.Path, `\`, "/")
-	if winDriveLeadingSlashRe.MatchString(p) {
-		p = p[1:]
-	}
-	return normalizeSlashPath(p), true
 }
 
 func trimPathPrefix(p, prefix string) (string, bool) {

@@ -1,6 +1,8 @@
 package syncer
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -1502,5 +1504,172 @@ skill:secret-skill
 	}
 	if _, err := win.engine.Pull(PullOptions{PruneIgnored: true, OnlyUUID: cShared}); err == nil {
 		t.Fatalf("expected error combining Pull --prune-ignored with --only")
+	}
+}
+
+type fakeGitClient struct {
+	ensureCalls int
+	pullCalls   int
+	commitCalls int
+	pushCalls   int
+}
+
+func (f *fakeGitClient) CheckGitInstalled(context.Context) (string, error) {
+	return "git version fake", nil
+}
+func (f *fakeGitClient) EnsureRepo(context.Context, string, string, string) error {
+	f.ensureCalls++
+	return nil
+}
+func (f *fakeGitClient) HasRemote(context.Context, string, string) bool { return true }
+func (f *fakeGitClient) RemoteURL(context.Context, string, string) (string, error) {
+	return "https://example.com/repo.git", nil
+}
+func (f *fakeGitClient) HasRemoteBranch(context.Context, string, string, string) (bool, error) {
+	return false, nil
+}
+func (f *fakeGitClient) PullRebase(context.Context, string, string) error {
+	f.pullCalls++
+	return nil
+}
+func (f *fakeGitClient) StageAndCommit(context.Context, string, string, string) (bool, error) {
+	f.commitCalls++
+	return true, nil
+}
+func (f *fakeGitClient) PushBranch(context.Context, string, string) error {
+	f.pushCalls++
+	return nil
+}
+func (f *fakeGitClient) CommitAndPush(ctx context.Context, repo, branch, msg string, doPush bool) (bool, error) {
+	c, err := f.StageAndCommit(ctx, repo, branch, msg)
+	if err != nil {
+		return false, err
+	}
+	if doPush {
+		if err := f.PushBranch(ctx, repo, branch); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
+}
+func (f *fakeGitClient) CheckRemoteAccess(context.Context, string) error      { return nil }
+func (f *fakeGitClient) StatusPorcelain(context.Context, string) (string, error) { return "", nil }
+
+func TestPhase0ListConvsMultiUUIDEventsMockGitAndCancel(t *testing.T) {
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v (%s)", err, string(out))
+	}
+	home := filepath.Join(tmp, "home")
+	m := setupSimulatedMachine(t, filepath.Join(tmp, "devbox"), "devbox", "linux", bare, map[string]string{
+		"source": filepath.Join(home, "Projects"),
+	})
+
+	c1 := "11111111-1111-4111-8111-111111111111"
+	c2 := "22222222-2222-4222-8222-222222222222"
+	c3 := "33333333-3333-4333-8333-333333333333"
+	folderURI := "file://" + filepath.ToSlash(filepath.Join(home, "Projects", "alpha"))
+	seedConversation(t, m, c1, "First", "p-one", "Alpha", folderURI, "2026-01-01 10:00:00+00:00", "alphaone")
+	seedConversation(t, m, c2, "Second", "p-one", "Alpha", folderURI, "2026-01-03 10:00:00+00:00", "alphatwo")
+	seedConversation(t, m, c3, "Third", "p-one", "Alpha", folderURI, "2026-01-02 10:00:00+00:00", "alphathree")
+	if err := os.WriteFile(filepath.Join(m.agyDir, "annotations", c1+".pbtxt"), []byte(`title:"First Renamed"`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ListLocalConversations sorts newest first and applies annotation override + project name.
+	list, err := m.engine.ListLocalConversations()
+	if err != nil {
+		t.Fatalf("ListLocalConversations: %v", err)
+	}
+	if len(list) != 3 || list[0].ID != c2 || list[1].ID != c3 || list[2].ID != c1 {
+		t.Fatalf("unexpected conversation order: %+v", list)
+	}
+	if list[2].Title != "First Renamed" || list[2].ProjectName != "Alpha" {
+		t.Fatalf("expected annotation override and project name on c1, got %+v", list[2])
+	}
+
+	// 2. OnlyUUIDs rejects Prune/PruneIgnored.
+	if _, err := m.engine.Push(PushOptions{Prune: true, OnlyUUIDs: []string{c1}}); err == nil {
+		t.Fatalf("expected error combining Push Prune with OnlyUUIDs")
+	}
+	if _, err := m.engine.Pull(PullOptions{PruneIgnored: true, OnlyUUIDs: []string{c1}}); err == nil {
+		t.Fatalf("expected error combining Pull PruneIgnored with OnlyUUIDs")
+	}
+
+	// 3. ExportMarkdownContext supports OnlyUUIDs.
+	mdOut := filepath.Join(tmp, "md-export")
+	written, err := m.engine.ExportMarkdownContext(context.Background(), ExportMarkdownOptions{
+		OutDir:    mdOut,
+		OnlyUUIDs: []string{c1[:8], c3},
+	})
+	if err != nil {
+		t.Fatalf("ExportMarkdownContext: %v", err)
+	}
+	if len(written) != 2 {
+		t.Fatalf("expected 2 markdown files exported, got %d: %v", len(written), written)
+	}
+
+	// 4. Push with mock Git client + ProgressEvent.Phase + OnWarning without duplicate Err lines.
+	oversized := filepath.Join(m.agyDir, "brain", c1, "big.bin")
+	if err := os.MkdirAll(filepath.Dir(oversized), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oversized, make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.engine.Cfg.Sync.MaxFileSizeMB = 0 // set manually in BrainOptions check below via direct call
+	var errBuf bytes.Buffer
+	var warnings []WarningEvent
+	stats, err := SyncBrainToRepo(filepath.Join(m.agyDir, "brain", c1), filepath.Join(tmp, "dst-brain"), BrainOptions{
+		MaxFileSizeBytes: 1024,
+		OnWarning: func(code, msg, p string) {
+			warnings = append(warnings, WarningEvent{Code: code, Message: msg, Path: p})
+			errBuf.WriteString(msg + "\n")
+		},
+	}, &errBuf)
+	if err != nil {
+		t.Fatalf("SyncBrainToRepo: %v", err)
+	}
+	if stats.SkippedSize != 1 || len(warnings) != 1 || warnings[0].Code != "brain_oversized" {
+		t.Fatalf("unexpected oversized warning state: stats=%+v warnings=%+v", stats, warnings)
+	}
+	if strings.Count(errBuf.String(), "\n") != 1 {
+		t.Fatalf("expected exactly 1 warning line (no duplicate), got: %q", errBuf.String())
+	}
+
+	fg := &fakeGitClient{}
+	var phases []string
+	m.engine.Git = fg
+	m.engine.OnProgress = func(ev ProgressEvent) {
+		if ev.Phase != "" {
+			phases = append(phases, ev.Phase)
+		}
+	}
+	pushRep, err := m.engine.PushContext(context.Background(), PushOptions{OnlyUUIDs: []string{c1, c2}})
+	if err != nil {
+		t.Fatalf("PushContext with fake git: %v", err)
+	}
+	if len(pushRep.Exported) != 2 {
+		t.Fatalf("expected 2 exported conversations, got %+v", pushRep.Exported)
+	}
+	if fg.ensureCalls != 1 || fg.pullCalls != 1 || fg.commitCalls != 1 || fg.pushCalls != 1 {
+		t.Fatalf("unexpected fake git call counts: %+v", fg)
+	}
+	if len(phases) == 0 {
+		t.Fatalf("expected structured ProgressEvent.Phase values")
+	}
+
+	// 5. Context cancellation stops cleanly.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.engine.StatusContext(ctx, StatusOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("StatusContext canceled err = %v, want context.Canceled", err)
+	}
+	if _, err := m.engine.PushContext(ctx, PushOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PushContext canceled err = %v, want context.Canceled", err)
+	}
+	if _, err := m.engine.PullContext(ctx, PullOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PullContext canceled err = %v, want context.Canceled", err)
 	}
 }

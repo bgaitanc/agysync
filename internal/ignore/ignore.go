@@ -45,9 +45,9 @@ const (
 
 // Env describes the machine environment against which rules are evaluated.
 type Env struct {
-	OS      string
-	Machine string
-	Tags    []string
+	OS      string   `json:"os"`
+	Machine string   `json:"machine"`
+	Tags    []string `json:"tags,omitempty"`
 }
 
 var (
@@ -235,23 +235,23 @@ func (e *ParseError) Error() string {
 
 // Rule is a single parsed pattern rule from a .agysyncignore file.
 type Rule struct {
-	Source  string
-	IsLocal bool
-	Line    int
-	Section SectionKind
-	ExprRaw string
-	Expr    *Expr
-	Negated bool
-	Kind    EntityKind
-	Pattern string
-	Raw     string
+	Source  string      `json:"source"`
+	IsLocal bool        `json:"is_local"`
+	Line    int         `json:"line"`
+	Section SectionKind `json:"section"`
+	ExprRaw string      `json:"expr_raw,omitempty"`
+	Expr    *Expr       `json:"-"`
+	Negated bool        `json:"negated,omitempty"`
+	Kind    EntityKind  `json:"kind"`
+	Pattern string      `json:"pattern"`
+	Raw     string      `json:"raw"`
 }
 
 // Decision holds the resolved action and explanatory metadata for an item.
 type Decision struct {
-	Action        Action
-	MatchedRule   *Rule
-	InheritedFrom string
+	Action        Action `json:"action"`
+	MatchedRule   *Rule  `json:"matched_rule,omitempty"`
+	InheritedFrom string `json:"inherited_from,omitempty"`
 }
 
 // ProjectTarget provides project identity and URIs for matching.

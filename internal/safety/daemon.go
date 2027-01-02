@@ -22,12 +22,12 @@ const (
 
 // RunningProcessInfo describes a detected active Antigravity language server or daemon.
 type RunningProcessInfo struct {
-	File       string
-	FileName   string
-	PID        int
-	HTTPPort   int
-	ReasonKind RunningReasonKind
-	Reason     string
+	File       string            `json:"file"`
+	FileName   string            `json:"file_name"`
+	PID        int               `json:"pid"`
+	HTTPPort   int               `json:"http_port"`
+	ReasonKind RunningReasonKind `json:"reason_kind"`
+	Reason     string            `json:"reason"`
 }
 
 // FormatReason renders a localized description of why Antigravity was detected as running.

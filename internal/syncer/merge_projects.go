@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,50 +19,61 @@ import (
 
 // ProjectListItem describes one local Antigravity project with its conversation count and duplicate status.
 type ProjectListItem struct {
-	ID                string
-	Name              string
-	FilePath          string
-	FolderURIs        []string
-	CanonicalKey      string
-	ConversationCount int
-	DuplicateFolder   bool
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	FilePath          string   `json:"file_path"`
+	FolderURIs        []string `json:"folder_uris,omitempty"`
+	CanonicalKey      string   `json:"canonical_key,omitempty"`
+	ConversationCount int      `json:"conversation_count"`
+	DuplicateFolder   bool     `json:"duplicate_folder"`
 }
 
 // MergeProjectsOptions configures merging a duplicate source project into a target project.
 type MergeProjectsOptions struct {
-	Source        string
-	Target        string
-	NewName       string
-	Pretend       bool
-	NoBackup      bool
-	NoRepoCleanup bool
+	Source        string `json:"source"`
+	Target        string `json:"target"`
+	NewName       string `json:"new_name,omitempty"`
+	Pretend       bool   `json:"pretend,omitempty"`
+	NoBackup      bool   `json:"no_backup,omitempty"`
+	NoRepoCleanup bool   `json:"no_repo_cleanup,omitempty"`
 }
 
 // MergedConvBrief identifies a conversation reassigned during merge-projects.
 type MergedConvBrief struct {
-	ID    string
-	Title string
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 // MergeProjectsReport summarizes a MergeProjects execution or pretend plan.
 type MergeProjectsReport struct {
-	SourceID              string
-	SourceName            string
-	TargetID              string
-	TargetOldName         string
-	TargetNewName         string
-	RenamedTarget         bool
-	MovedConversations    []MergedConvBrief
-	FTSUpdatedTargetCount int
-	BackupPath            string
-	HubCacheRefreshed     bool
-	RepoProjectRemoved    bool
-	RepoTombstoneRecorded bool
+	SourceID              string            `json:"source_id"`
+	SourceName            string            `json:"source_name"`
+	TargetID              string            `json:"target_id"`
+	TargetOldName         string            `json:"target_old_name"`
+	TargetNewName         string            `json:"target_new_name"`
+	RenamedTarget         bool              `json:"renamed_target"`
+	MovedConversations    []MergedConvBrief `json:"moved_conversations,omitempty"`
+	FTSUpdatedTargetCount int               `json:"fts_updated_target_count"`
+	BackupPath            string            `json:"backup_path,omitempty"`
+	HubCacheRefreshed     bool              `json:"hub_cache_refreshed"`
+	RepoProjectRemoved    bool              `json:"repo_project_removed"`
+	RepoTombstoneRecorded bool              `json:"repo_tombstone_recorded"`
 }
 
 // ListLocalProjects lists all local Antigravity projects, counts conversations assigned to each,
 // and marks projects sharing the same canonical folder URI set as duplicates. Strictly read-only.
 func (e *Engine) ListLocalProjects() ([]ProjectListItem, error) {
+	return e.ListLocalProjectsContext(context.Background())
+}
+
+// ListLocalProjectsContext is the context-aware variant of ListLocalProjects.
+func (e *Engine) ListLocalProjectsContext(ctx context.Context) ([]ProjectListItem, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	e.reportProgress(i18n.KeyProgressScanLocal)
 	list, err := projects.ListLocalProjects(filepath.Join(e.Cfg.ConfigDir, "projects"), e.Mapper)
 	if err != nil {
@@ -108,6 +120,17 @@ func (e *Engine) ListLocalProjects() ([]ProjectListItem, error) {
 // removes the duplicate project JSON, clears the UI hub cache, and records a merge tombstone
 // in repo_path unless NoRepoCleanup is set.
 func (e *Engine) MergeProjects(opts MergeProjectsOptions) (*MergeProjectsReport, error) {
+	return e.MergeProjectsContext(context.Background(), opts)
+}
+
+// MergeProjectsContext is the context-aware variant of MergeProjects.
+func (e *Engine) MergeProjectsContext(ctx context.Context, opts MergeProjectsOptions) (*MergeProjectsReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !opts.Pretend && e.RunningChecker != nil {
 		info, err := e.RunningChecker(e.Cfg.AntigravityDir)
 		if err != nil {
@@ -203,6 +226,9 @@ func (e *Engine) MergeProjects(opts MergeProjectsOptions) (*MergeProjectsReport,
 	}
 
 	if !opts.NoBackup {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		e.reportProgress(i18n.KeyProgressCreatingBackup)
 		bp, _, err := safety.CreatePreSyncBackup(
 			e.Cfg.BackupDir,

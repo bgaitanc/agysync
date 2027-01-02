@@ -16,13 +16,14 @@ type BrainOptions struct {
 	IncludeStepOutputs bool
 	MaxFileSizeBytes   int64
 	Translator         *i18n.Translator
+	OnWarning          func(code, message, path string)
 }
 
 // BrainSyncStats summarizes a brain/<uuid>/ synchronization pass.
 type BrainSyncStats struct {
-	Copied      int
-	SkippedSize int
-	Removed     int
+	Copied      int `json:"copied"`
+	SkippedSize int `json:"skipped_size"`
+	Removed     int `json:"removed"`
 }
 
 func shouldExcludeBrainRel(relSlash string, isDir bool, includeStepOutputs bool) bool {
@@ -87,12 +88,15 @@ func SyncBrainToRepo(srcBrainDir, dstBrainDir string, opts BrainOptions, errOut 
 		}
 		if opts.MaxFileSizeBytes > 0 && info.Size() > opts.MaxFileSizeBytes {
 			stats.SkippedSize++
-			if errOut != nil {
-				tr := opts.Translator
-				if tr == nil {
-					tr = i18n.Default()
-				}
-				fmt.Fprintln(errOut, tr.T(i18n.KeySyncBrainOversized, float64(info.Size())/(1024*1024), p))
+			tr := opts.Translator
+			if tr == nil {
+				tr = i18n.Default()
+			}
+			msg := tr.T(i18n.KeySyncBrainOversized, float64(info.Size())/(1024*1024), p)
+			if opts.OnWarning != nil {
+				opts.OnWarning("brain_oversized", msg, p)
+			} else if errOut != nil {
+				fmt.Fprintln(errOut, msg)
 			}
 			return nil
 		}

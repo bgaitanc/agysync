@@ -1,8 +1,11 @@
 package gitrepo
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -60,5 +63,42 @@ func TestEnsureCloneCommitAndRebaseWithBareRemote(t *testing.T) {
 	}
 	if _, err := RemoteURL(noRemote, "origin"); err == nil {
 		t.Fatalf("expected error from RemoteURL on repo without origin")
+	}
+}
+
+func TestCLIClientContextCancelAndNonInteractiveEnv(t *testing.T) {
+	c := NewCLIClient(true)
+	cmd := c.commandContext(context.Background(), "", "--version")
+	if !slices.Contains(cmd.Env, "GIT_TERMINAL_PROMPT=0") {
+		t.Fatalf("expected GIT_TERMINAL_PROMPT=0 in NonInteractive env")
+	}
+
+	env := withEnvVar([]string{"FOO=bar", "GIT_TERMINAL_PROMPT=1"}, "GIT_TERMINAL_PROMPT", "0")
+	count := 0
+	for _, e := range env {
+		if e == "GIT_TERMINAL_PROMPT=1" {
+			t.Fatalf("old GIT_TERMINAL_PROMPT=1 should be replaced")
+		}
+		if e == "GIT_TERMINAL_PROMPT=0" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly one GIT_TERMINAL_PROMPT=0 entry, got %d", count)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := c.CheckGitInstalled(ctx)
+	if err == nil {
+		t.Fatalf("expected error on canceled context")
+	}
+	if !errors.Is(err, context.Canceled) {
+		// exec.CommandContext may wrap context.Canceled inside combined output error.
+		t.Logf("canceled CheckGitInstalled returned: %v", err)
+	}
+	_, err = c.StatusPorcelain(ctx, t.TempDir())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("StatusPorcelain canceled err = %v, want context.Canceled", err)
 	}
 }

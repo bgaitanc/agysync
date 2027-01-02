@@ -34,47 +34,47 @@ type MetadataStore struct {
 
 // ProjectAction describes a new project created or planned during pull.
 type ProjectAction struct {
-	ID         string
-	Name       string
-	TargetPath string
-	FolderURIs []string
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	TargetPath string   `json:"target_path"`
+	FolderURIs []string `json:"folder_uris,omitempty"`
 }
 
 // DedupAction describes a remote project mapped to an already-existing local project.
 type DedupAction struct {
-	RemoteID string
-	LocalID  string
-	Name     string
-	Folders  []string
+	RemoteID string   `json:"remote_id"`
+	LocalID  string   `json:"local_id"`
+	Name     string   `json:"name"`
+	Folders  []string `json:"folders,omitempty"`
 }
 
 // ProjectRenameAction describes an existing local project whose name was updated from the repo.
 type ProjectRenameAction struct {
-	ID         string
-	OldName    string
-	NewName    string
-	TargetPath string
+	ID         string `json:"id"`
+	OldName    string `json:"old_name"`
+	NewName    string `json:"new_name"`
+	TargetPath string `json:"target_path"`
 }
 
 // ProjectPruneAction describes a local project deleted (or protected) during pull --prune.
 type ProjectPruneAction struct {
-	ID                string
-	Name              string
-	TargetPath        string
-	SkippedLocalNewer bool
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	TargetPath        string `json:"target_path"`
+	SkippedLocalNewer bool   `json:"skipped_local_newer,omitempty"`
 }
 
 // ProjectMergePlan holds the outcome (or pretend plan) of merging repo projects into local config.
 type ProjectMergePlan struct {
-	IDRemap               map[string]string // remote project_id -> local project_id (for deduplicated projects)
-	LocalNames            map[string]string // project_id -> human-readable project name
-	NewProjects           []ProjectAction
-	Deduplicated          []DedupAction
-	RenamedProjects       []ProjectRenameAction
-	PrunedProjects        []ProjectPruneAction
-	FilteredProjects      []ProjectAction
-	PrunedIgnoredProjects []ProjectPruneAction
-	CreatedFiles          []string
+	IDRemap               map[string]string     `json:"id_remap,omitempty"` // remote project_id -> local project_id (for deduplicated projects)
+	LocalNames            map[string]string     `json:"local_names,omitempty"` // project_id -> human-readable project name
+	NewProjects           []ProjectAction       `json:"new_projects,omitempty"`
+	Deduplicated          []DedupAction         `json:"deduplicated,omitempty"`
+	RenamedProjects       []ProjectRenameAction `json:"renamed_projects,omitempty"`
+	PrunedProjects        []ProjectPruneAction  `json:"pruned_projects,omitempty"`
+	FilteredProjects      []ProjectAction       `json:"filtered_projects,omitempty"`
+	PrunedIgnoredProjects []ProjectPruneAction  `json:"pruned_ignored_projects,omitempty"`
+	CreatedFiles          []string              `json:"created_files,omitempty"`
 }
 
 // ExportOptions configures exporting local projects to the sync repository.
@@ -90,10 +90,10 @@ type ExportOptions struct {
 
 // ExportResult summarizes a project export pass.
 type ExportResult struct {
-	Exported      int
-	Filtered      int
-	Pruned        []string
-	PrunedIgnored []string
+	Exported      int      `json:"exported"`
+	Filtered      int      `json:"filtered"`
+	Pruned        []string `json:"pruned,omitempty"`
+	PrunedIgnored []string `json:"pruned_ignored,omitempty"`
 }
 
 // MergeOptions configures merging repository projects into the local config directory.
@@ -705,12 +705,12 @@ func MergeProjectsWithOptions(repoProjectsDir, localProjectsDir string, mapper *
 
 // LocalProjectInfo describes a project JSON stored in the local Antigravity config directory.
 type LocalProjectInfo struct {
-	ID           string
-	Name         string
-	FilePath     string
-	FolderURIs   []string
-	CanonicalKey string
-	ModTime      time.Time
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	FilePath     string    `json:"file_path"`
+	FolderURIs   []string  `json:"folder_uris,omitempty"`
+	CanonicalKey string    `json:"canonical_key,omitempty"`
+	ModTime      time.Time `json:"mod_time"`
 }
 
 // ListLocalProjects reads all local project JSON files from localProjectsDir, sorted by name then ID.

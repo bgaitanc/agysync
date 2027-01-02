@@ -32,10 +32,10 @@ type RestoreManifest struct {
 
 // BackupSummary describes a saved pre-sync backup directory for listing.
 type BackupSummary struct {
-	Timestamp string
-	Path      string
-	CreatedAt time.Time
-	FileCount int
+	Timestamp string    `json:"timestamp"`
+	Path      string    `json:"path"`
+	CreatedAt time.Time `json:"created_at"`
+	FileCount int       `json:"file_count"`
 }
 
 // CreatePreSyncBackup creates a timestamped pre-sync backup of summaries, projects, hub cache,

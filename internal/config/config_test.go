@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -435,5 +436,63 @@ func TestSuggestRootsGitFolder(t *testing.T) {
 	}
 	if roots["projects"] != filepath.Join(home, "Projects") {
 		t.Fatalf("roots[projects] = %q, want %q", roots["projects"], filepath.Join(home, "Projects"))
+	}
+}
+
+func TestNormalizeColorModeAndJSONTags(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"auto", "auto", true},
+		{" AUTO ", "auto", true},
+		{"always", "always", true},
+		{"y", "always", true},
+		{"Y", "always", true},
+		{"never", "never", true},
+		{"n", "never", true},
+		{"N", "never", true},
+		{"invalid", "", false},
+		{"", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeColorMode(tc.in)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("NormalizeColorMode(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	cfg := &Config{
+		MachineName:    "box",
+		AntigravityDir: "/a",
+		ConfigDir:      "/c",
+		RepoPath:       "/r",
+		RemoteURL:      "git@example.com:r.git",
+		Branch:         "main",
+		BackupDir:      "/b",
+		Roots:          map[string]string{"home": "/home/u"},
+		ConfigPath:     "/cfg/config.yaml",
+		Sync:           SyncOptions{MaxFileSizeMB: 40, KeepPreSyncBackups: 10},
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal Config: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal Config JSON: %v", err)
+	}
+	for _, key := range []string{"machine_name", "antigravity_dir", "config_dir", "repo_path", "remote_url", "branch", "backup_dir", "roots", "sync", "config_path"} {
+		if _, exists := m[key]; !exists {
+			t.Errorf("expected snake_case key %q in Config JSON: %s", key, raw)
+		}
+	}
+	entryRaw, err := json.Marshal(Entry{Key: "machine_name", Value: "box"})
+	if err != nil {
+		t.Fatalf("marshal Entry: %v", err)
+	}
+	if string(entryRaw) != `{"key":"machine_name","value":"box"}` {
+		t.Errorf("unexpected Entry JSON: %s", entryRaw)
 	}
 }
